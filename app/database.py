@@ -95,6 +95,12 @@ CREATE TABLE IF NOT EXISTS resume_refresh_requests (
     application_id INTEGER PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS job_resume_evidence (
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    record_id TEXT NOT NULL,
+    PRIMARY KEY (job_id, record_id)
+);
+
 CREATE TABLE IF NOT EXISTS application_details (
     application_id INTEGER PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE,
     next_action TEXT,

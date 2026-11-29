@@ -3,6 +3,47 @@ from datetime import date, timedelta
 from app import job_search
 
 
+def test_related_draft_stages_an_unverified_record_until_direct_confirmation(client, profile_data, make_job, fake_llm):
+    owner = profile_data["experience"][0]["company"]
+    source = "Validated Kubernetes workload readiness and investigated application logs during deployment checks."
+    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
+                                      "status": "verified", "text": source}]
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="Cloud Engineer", description="Required skills:\n- Serverless",
+                   required_skills=["Serverless"], preferred_skills=[])
+    gap = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()[0]
+    url = f"/experience-gaps/{gap['id']}"
+    proposal = ("If confirmed: Validated Kubernetes workload readiness during deployment checks and cross-checked "
+                "application logs from the serverless processing path.")
+    fake_llm.answer = {"text": source, "review_bullet": proposal}
+    draft = client.post(f"{url}/draft").raise_for_status().json()
+    record = client.post(f"{url}/bank-review").raise_for_status().json()
+    assert record["id"] == draft["record_id"] and record["status"] == "unverified"
+    assert record["owner"] == owner and record["text"] == proposal
+    revised = ("If confirmed: Investigated application logs from the serverless processing path alongside "
+               "Kubernetes workload readiness checks during deployment.")
+    fake_llm.queue = [
+        {"text": source, "review_bullet": "If confirmed: Used serverless tools to investigate application logs "
+                                         "during routine Kubernetes workload readiness and deployment checks."},
+        {"text": source, "review_bullet": revised},
+    ]
+    rewrite = client.post(f"{url}/draft", params={"again": True, "owner": owner}).raise_for_status().json()
+    assert "Lead with the contribution" in fake_llm.calls[-1]["user"]
+    assert rewrite["record_id"] == record["id"] and rewrite["review_text"] == revised
+    assert client.post(f"{url}/bank-review").raise_for_status().json()["text"] == revised
+    bank = client.get("/profile").json()["experience_bank"]
+    assert [(r["id"], r["text"]) for r in bank] == [("EX01", source), (record["id"], revised)]
+    assert client.get(f"/jobs/{job['id']}/requirements").json()["rows"][0]["strength"] == "transferable"
+    assert client.patch(f"/profile/bank/{record['id']}", json={"status": "verified"}).status_code == 409
+    confirm = {"owner": owner, "text": revised, "confirmed": True}
+    assert client.post(f"{url}/confirm", json=confirm).status_code == 409
+    confirm["text"] = revised.removeprefix("If confirmed: ")
+    saved = client.post(f"{url}/confirm", json=confirm).raise_for_status().json()
+    assert saved["record_id"] == record["id"]
+    bank = client.get("/profile").json()["experience_bank"]
+    assert next(r for r in bank if r["id"] == record["id"])["status"] == "verified"
+
+
 def test_technical_gap_review_creates_an_append_only_resume(client, profile_data, make_job, fake_llm):
     import json
 
@@ -42,6 +83,27 @@ def test_technical_gap_review_creates_an_append_only_resume(client, profile_data
     assert client.post(url, json=body).json()["record_id"] == approved.json()["record_id"]
     client.app.state.preparer.wait()
     assert len(client.get(f"/applications/{app['id']}/documents").json()) == len(docs)
+
+
+def test_review_proposal_does_not_invent_how_an_ai_model_was_hosted(client, profile_data, make_job, fake_llm):
+    owner = profile_data["experience"][0]["company"]
+    source = "Compared Claude responses through AWS Bedrock while reviewing unfamiliar code paths and missing regression cases."
+    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
+                                      "status": "verified", "text": source}]
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="AI Engineer", description="Required skills:\n- Gemini",
+                   required_skills=["Gemini"], preferred_skills=[])
+    gap = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()[0]
+    good = ("If confirmed: Reviewed unfamiliar code paths and missing regression cases by comparing "
+            "Gemini responses with Claude responses from AWS Bedrock.")
+    fake_llm.queue = [
+        {"text": source, "review_bullet": "If confirmed: Compared Gemini through AWS Bedrock while "
+                                         "reviewing unfamiliar code paths and missing regression cases with Claude."},
+        {"text": source, "review_bullet": good},
+    ]
+    saved = client.post(f"/experience-gaps/{gap['id']}/draft").raise_for_status().json()
+    assert "runs through another named platform" in fake_llm.calls[-1]["user"]
+    assert saved["review_text"] == good
 
 
 def test_submitted_versions_and_scoped_edits_survive_new_drafts(client, profile_data, make_job):
@@ -192,8 +254,10 @@ def test_the_ai_writes_the_gap_line_at_the_best_fitting_employer(client, profile
     # kept: asking again without "again" makes no new AI call
     assert client.post(f"/experience-gaps/{gap['id']}/draft").json()["draft_text"] == d["draft_text"]
     assert len(fake_llm.calls) == 2
-    # nothing is in the bank until it is confirmed as true
-    assert all("Cypress" not in r["text"] for r in client.get("/profile").json()["experience_bank"])
+    bank = client.get("/profile").json()["experience_bank"]
+    assert [(r["status"], r["text"]) for r in bank if "Cypress" in r["text"]] == [
+        ("unverified", "If confirmed: " + d["draft_text"]),
+    ]
     done = client.post(f"/experience-gaps/{gap['id']}/confirm",
                        json={"owner": d["draft_owner"], "text": d["draft_text"], "confirmed": True})
     assert done.status_code == 200, done.text

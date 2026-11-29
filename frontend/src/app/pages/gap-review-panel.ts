@@ -3,11 +3,11 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
 import { Api, ApiError } from '../api';
-import { GapSuggestion } from '../models';
+import { GapSuggestion, VerifiedGapEvidence } from '../models';
 
 /** What you are about to add for one gap: the AI's line (or your own), where it happened, and your confirmation. */
 type GapEdit = { owner: string; text: string; confirmed: boolean };
-interface GapForm extends GapEdit { drafting: boolean; failed: string; validation: string; }
+interface GapForm extends GapEdit { drafting: boolean; failed: string; validation: string; showDirect: boolean; }
 
 @Component({
   selector: 'app-gap-review-panel',
@@ -16,11 +16,24 @@ interface GapForm extends GapEdit { drafting: boolean; failed: string; validatio
     @if (jobId() || opened()) {
       <div class="panel" data-testid="gap-review">
         <h3>Experience Bank suggestions</h3>
-        @if (suggestions().length) {
-          <p class="small muted">Review or edit each suggested bullet. Confirm the work you actually did to add it to
-            your Experience Bank and generate a new résumé version for {{ jobId() ? 'this job' : 'each affected job' }}.</p>
+        @if (suggestions().length || verified().length) {
+          <p class="small muted">Review each gap, select the bullets you want to include, then generate one updated résumé.
+            New experience goes into the bank when you confirm you did the work.</p>
         }
         @if (loading()) { <p class="muted">Loading suggestions…</p> }
+        @if (verified().length) {
+          <h4>Verified bullets available</h4>
+          @for (r of verified(); track r.keyword) {
+            @if (r.options[0]; as option) {
+              <div class="card">
+                <b>{{ r.keyword }}</b> <span class="small muted">· {{ option.owner }}</span>
+                <p>{{ option.text }}</p>
+                <label class="small"><input type="checkbox" role="switch" [checked]="selectedVerified().includes(option.record_id)"
+                    [disabled]="saving()" (change)="toggleVerified(option.record_id)"> Include verified {{ r.keyword }} bullet in next résumé</label>
+              </div>
+            }
+          }
+        }
         @for (r of suggestions(); track r.id) {
           <div class="card" [attr.data-testid]="'gap-row-' + r.id">
             <b>{{ r.skill }}</b> <span class="small muted">· {{ r.job_title }} at {{ r.job_company }}</span>
@@ -31,35 +44,60 @@ interface GapForm extends GapEdit { drafting: boolean; failed: string; validatio
                 <p class="small muted" data-testid="gap-drafting">Writing a suggested bullet…</p>
               }
               @if (f.failed) { <p class="small" role="status">{{ f.failed }}</p> }
+              @if (r.record_id) {
+                <p class="small"><a routerLink="/profile">Experience Bank</a> · {{ r.record_id }} · Awaiting your review</p>
+              }
+              @if (r.draft_is_related) {
+                <p class="small"><b>Related experience · {{ r.draft_owner }}</b></p>
+                <p data-testid="related-gap-draft">{{ r.draft_text }}</p>
+                <p class="small muted">{{ r.draft_note }}</p>
+                @if (r.review_text) {
+                  <p><b>Proposed bullet for review</b></p>
+                  <p data-testid="proposed-gap-draft">{{ r.review_text }}</p>
+                }
+                <div class="actions">
+                  @if (!r.record_id) {
+                    <button type="button" class="secondary" [disabled]="saving() || f.drafting"
+                            (click)="saveForReview(r)">Save draft for review</button>
+                  }
+                  <button type="button" class="secondary" [disabled]="saving() || f.drafting || f.confirmed"
+                          (click)="write(r, true, r.draft_owner ?? undefined)">Rewrite bullet</button>
+                  <button type="button" class="link-btn" (click)="toggleDirect(r)">
+                    {{ f.showDirect ? 'Hide direct experience' : r.review_text ? 'Review proposed bullet' : 'Add direct experience' }}</button>
+                  <button type="button" class="link-btn" [disabled]="saving()" (click)="dismiss(r)">Dismiss</button>
+                </div>
+              }
+              @if (!r.draft_is_related || f.showDirect) {
               <label>Employer or project
                 <select [ngModel]="f.owner" (ngModelChange)="edit(r.id, { owner: $event })" [disabled]="saving()">
                   <option value="">Choose where you used it</option>
                   @for (name of owners(); track name) { <option [value]="name">{{ name }}</option> }
                 </select>
               </label>
-              <label>{{ r.draft_is_example ? 'Draft to complete with your details' : r.draft_text ? 'Suggested bullet' : 'What you did with ' + r.skill }}
+              <label>{{ r.draft_is_example ? 'Draft to complete with your details' : r.draft_text && !r.draft_is_related ? 'Suggested bullet' : 'What you did with ' + r.skill }}
                 <textarea rows="3" maxlength="600" [ngModel]="f.text" (ngModelChange)="edit(r.id, { text: $event })"
                           [disabled]="saving()" [attr.aria-invalid]="f.validation ? 'true' : null"></textarea>
               </label>
               @if (f.validation) { <p class="small warn-text" role="alert">{{ f.validation }}</p> }
-              @if (r.draft_note && r.draft_owner === f.owner && r.draft_text === f.text) {
+              @if (!r.draft_is_related && r.draft_note && (r.draft_is_example || ((r.draft_owner ?? '') === f.owner && r.draft_text === f.text))) {
                 <p class="small muted">Why here: {{ r.draft_note }}</p>
               }
-              <label class="small"><input type="checkbox" [ngModel]="f.confirmed" (ngModelChange)="markConfirmed(r.id, $event)"
-                  [disabled]="saving() || !canConfirm(f)"> I did this work and can explain it in an interview.</label>
-              <div class="actions">
+              <label class="small"><input type="checkbox" role="switch" [ngModel]="f.confirmed" (ngModelChange)="markConfirmed(r.id, $event)"
+                  [disabled]="saving() || !canConfirm(f)"> I did this work. Include this bullet in the next résumé.</label>
+              @if (!r.draft_is_related) { <div class="actions">
                 <button type="button" class="secondary" [disabled]="saving() || f.drafting || f.confirmed" (click)="write(r, true, f.owner)">
-                  {{ r.draft_text && !r.draft_is_example && r.draft_owner === f.owner ? 'Write another' : 'Suggest a bullet' }}</button>
+                  {{ r.draft_text && !r.draft_is_example && r.draft_owner === f.owner ? 'Rewrite bullet' : 'Suggest a bullet' }}</button>
                 <button type="button" class="link-btn" [disabled]="saving()" (click)="dismiss(r)">Dismiss</button>
-              </div>
+              </div> }
+              }
             }
           </div>
         } @empty {
-          @if (!loading()) { <p class="small muted">No pending technical suggestions.</p> }
+          @if (!loading() && !verified().length) { <p class="small muted">No pending technical suggestions.</p> }
         }
-        @if (suggestions().length) {
+        @if (suggestions().length || verified().length) {
           <div class="actions" data-testid="gap-add-all">
-            <button type="button" class="primary" [disabled]="saving() || !ready().length" (click)="approveAll()">{{ addLabel() }}</button>
+            <button type="button" class="primary" [disabled]="saving() || !selectedCount()" (click)="approveAll()">{{ addLabel() }}</button>
           </div>
         }
         @if (message()) { <p role="status" data-testid="gap-result">{{ message() }}</p> }
@@ -76,10 +114,14 @@ export class GapReviewPanel {
   private api = inject(Api);
   private destroyRef = inject(DestroyRef);
   private draftKey?: string;
+  private loadVersion = 0;
   readonly jobId = input<number>();
+  readonly requirementsKey = input('');
   readonly changed = output<void>();
   protected readonly opened = signal(false);
   protected readonly suggestions = signal<GapSuggestion[]>([]);
+  protected readonly verified = signal<VerifiedGapEvidence[]>([]);
+  protected readonly selectedVerified = signal<string[]>([]);
   protected readonly owners = signal<string[]>([]);
   protected readonly latestApp = signal<number | null>(null);
   protected readonly saving = signal(false);
@@ -90,7 +132,8 @@ export class GapReviewPanel {
   constructor() {
     effect(() => {
       const jobId = this.jobId();
-      if (jobId) untracked(() => this.load(jobId));
+      const requirements = this.requirementsKey();
+      if (jobId) untracked(() => this.load(jobId, requirements));
     });
   }
 
@@ -99,30 +142,36 @@ export class GapReviewPanel {
     void this.load();
   }
 
-  private async load(jobId?: number) {
+  private async load(jobId?: number, requirements = '') {
+    const version = ++this.loadVersion;
+    const current = () => !this.destroyRef.destroyed && this.loadVersion === version && this.requirementsKey() === requirements;
     this.loading.set(true);
     try {
-      const [rows, account] = await Promise.all([this.api.experienceGaps(jobId), this.api.me().catch(() => null)]);
-      if (this.destroyRef.destroyed || this.jobId() !== jobId) return;
+      const [rows, account, verified] = await Promise.all([this.api.experienceGaps(jobId), this.api.me().catch(() => null),
+        jobId ? this.api.verifiedGapEvidence(jobId).catch(() => []) : []]);
+      if (!current() || this.jobId() !== jobId) return;
       this.draftKey = account ? `job-agent.gap-edits.${account.username ?? 'local'}` : undefined;
       const edits = this.savedEdits();
       const kept = this.forms();
       this.forms.set(Object.fromEntries(rows.map(r => [r.id, kept[r.id] ?? this.formFor(r, edits[r.id])])));
       this.suggestions.set(rows);
+      this.verified.set(verified);
+      this.restoreVerified(verified);
       if (rows.length) await this.loadOwners();
-    } catch (e) { this.message.set((e as ApiError).message); return; }
-    finally { this.loading.set(false); }
+    } catch (e) { if (current()) this.message.set((e as ApiError).message); return; }
+    finally { if (current()) this.loading.set(false); }
     // Reuse cached drafts and let the user edit any row while the remaining drafts are written.
     for (const r of this.suggestions()) {
-      if (this.destroyRef.destroyed || this.jobId() !== jobId) break;
+      if (!current() || this.jobId() !== jobId) break;
       const form = this.forms()[r.id];
-      if (!r.draft_text && !form?.text && !form?.owner) await this.write(r, false);
+      if (!r.draft_text && !form?.text) await this.write(r, false, form?.owner);
+      else if (r.draft_text && !r.record_id) await this.stage(r.id);
     }
   }
 
   private formFor(r: GapSuggestion, edit?: GapEdit): GapForm {
-    return { owner: r.draft_owner ?? '', text: r.draft_text ?? '', confirmed: false, ...edit,
-      drafting: false, failed: '', validation: '' };
+    return { owner: r.draft_is_related ? '' : r.draft_owner ?? '', text: r.draft_is_related ? '' : r.draft_text ?? '',
+      confirmed: false, ...edit, drafting: false, failed: '', validation: '', showDirect: !!edit?.text };
   }
 
   private savedEdits(): Record<number, GapEdit> {
@@ -162,21 +211,81 @@ export class GapReviewPanel {
       const d = await this.api.draftGap(r.id, again, owner);
       this.suggestions.update(rows => rows.map(x => x.id === r.id ? { ...x, ...d, draft_is_example: !!d.draft_is_example } : x));
       if (this.forms()[r.id] === started) {
-        this.patch(r.id, { drafting: false, owner: d.draft_owner ?? original.owner,
-          text: d.draft_text ?? original.text, validation: '' });
+        const refreshed = original.text === this.proposalText(r) ? this.proposalText(d) : '';
+        this.patch(r.id, { drafting: false, owner: d.draft_is_related ? original.owner : d.draft_owner ?? original.owner,
+          text: d.draft_is_related ? refreshed || original.text : d.draft_text ?? original.text, validation: '' });
         if (this.savedEdits()[r.id]) this.storeEdits(r.id);
       } else {
         this.patch(r.id, { drafting: false });
       }
+      if (d.draft_owner && d.draft_text && !d.draft_is_example && !d.record_id) await this.stage(r.id);
     } catch (e) {
       this.patch(r.id, { drafting: false, failed: (e as ApiError).message });
     }
   }
 
+  protected toggleDirect(row: GapSuggestion) {
+    const f = this.forms()[row.id];
+    if (!f) return;
+    const proposed = this.proposalText(row);
+    const text = f.text || (!f.showDirect && (!f.owner || f.owner === row.draft_owner) ? proposed : '');
+    this.patch(row.id, { showDirect: !f.showDirect, owner: f.owner || row.draft_owner || '', text });
+  }
+
+  private proposalText(row?: GapSuggestion) {
+    return row?.review_text?.replace(/^\s*if confirmed:\s*/i, '') ?? '';
+  }
+
+  protected async saveForReview(row: GapSuggestion) {
+    this.saving.set(true);
+    this.message.set('');
+    try {
+      const id = await this.stage(row.id);
+      if (id) this.message.set(`Saved ${id} in your Experience Bank for review.`);
+    }
+    finally { this.saving.set(false); }
+  }
+
+  private async stage(id: number) {
+    try {
+      const record = await this.api.saveGapForReview(id);
+      this.suggestions.update(rows => rows.map(r => r.id === id ? { ...r, record_id: record.id, review_text: record.text } : r));
+      this.patch(id, { failed: '' });
+      return record.id;
+    } catch (e) {
+      this.patch(id, { failed: (e as ApiError).message });
+      return null;
+    }
+  }
+
+  private verifiedKey() { return this.draftKey ? `${this.draftKey}.verified.${this.jobId()}` : undefined; }
+
+  private restoreVerified(rows: VerifiedGapEvidence[]) {
+    const key = this.verifiedKey();
+    if (!key) { this.selectedVerified.set([]); return; }
+    try {
+      const available = new Set(rows.flatMap(row => row.options.map(option => option.record_id)));
+      const ids: string[] = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+      this.selectedVerified.set(ids.filter(id => available.has(id)));
+    } catch { this.selectedVerified.set([]); }
+  }
+
+  private saveVerified() {
+    const key = this.verifiedKey();
+    try { if (key) sessionStorage.setItem(key, JSON.stringify(this.selectedVerified())); } catch { /* storage unavailable */ }
+  }
+
+  protected toggleVerified(id: string) {
+    this.selectedVerified.update(ids => ids.includes(id) ? ids.filter(selected => selected !== id) : [...ids, id]);
+    this.saveVerified();
+  }
+
   protected edit(id: number, changes: Partial<Pick<GapForm, 'owner' | 'text'>>) {
     const original = this.suggestions().find(row => row.id === id);
-    if (changes.owner !== undefined && original?.draft_owner !== changes.owner &&
-        original?.draft_text === this.forms()[id]?.text) {
+    const text = this.forms()[id]?.text;
+    const proposed = this.proposalText(original);
+    if (changes.owner !== undefined && !original?.draft_is_example && original?.draft_owner !== changes.owner &&
+        (original?.draft_text === text || proposed === text)) {
       changes = { ...changes, text: '' };
     }
     this.patch(id, { ...changes, confirmed: false, validation: '' });
@@ -189,7 +298,7 @@ export class GapReviewPanel {
   }
 
   protected canConfirm(form: GapForm) {
-    return !!form.owner && form.text.trim().length >= 10 && !/[\[\]]/.test(form.text);
+    return !!form.owner && form.text.trim().length >= 10 && !/[\[\]]|^\s*if confirmed:/i.test(form.text);
   }
 
   /** The lines you ticked as true (only those still on the list). */
@@ -197,31 +306,38 @@ export class GapReviewPanel {
     const forms = this.forms();
     return this.suggestions().filter(r => forms[r.id]?.confirmed);
   });
+  protected readonly selectedCount = computed(() => this.ready().length + this.selectedVerified().length);
   protected readonly addLabel = computed(() => {
-    const n = this.ready().length;
-    return n ? `Add ${n} line${n > 1 ? 's' : ''} and update resume once` : 'Tick the lines that are true to add them';
+    const n = this.selectedCount();
+    return n ? `Generate résumé with ${n} selected bullet${n > 1 ? 's' : ''}` : 'Select bullets for the next résumé';
   });
 
   protected async approveAll() {
     const rows = this.ready();
+    const verified = this.selectedVerified();
     this.saving.set(true);
     this.message.set('');
     try {
       const items = rows.map(r => ({ id: r.id, owner: this.forms()[r.id].owner, text: this.forms()[r.id].text.trim() }));
-      const result = await this.api.confirmGaps(items);
+      const result = await this.api.confirmGaps(items, this.jobId(), verified);
       const rejected = result.rejected ?? {};
       const done = new Set(result.record_ids.length ? rows.filter(r => !(r.id in rejected)).map(r => r.id) : []);
       for (const r of rows) {
         if (rejected[r.id]) this.patch(r.id, { validation: rejected[r.id] });
       }
-      const saved = done.size ? `${done.size} ${done.size === 1 ? 'line' : 'lines'} verified. A new résumé has been requested.` : '';
+      const saved = result.record_ids.length ? `${result.record_ids.length} ${result.record_ids.length === 1 ? 'line' : 'lines'} verified. A new résumé has been requested.` : '';
       const issues = rows.filter(r => r.id in rejected).map(r => r.skill);
       const needsWork = issues.length ? `Review ${issues.join(', ')} above, then save your selected bullets together.` : '';
       this.message.set([saved, needsWork].filter(Boolean).join(' '));
       if (result.application_ids.length) this.latestApp.set(result.application_ids[0]);
       this.storeEdits(undefined, [...done]);
       this.suggestions.update(list => list.filter(x => !done.has(x.id)));
-      if (done.size) this.changed.emit();
+      if (result.record_ids.length) {
+        this.verified.update(list => list.filter(row => !row.options.some(option => verified.includes(option.record_id))));
+        this.selectedVerified.set([]);
+        this.saveVerified();
+        this.changed.emit();
+      }
     } catch (e) { this.message.set((e as ApiError).message); }
     finally { this.saving.set(false); }
   }

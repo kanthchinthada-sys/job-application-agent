@@ -341,7 +341,8 @@ def test_auto_apply_panel_submits_the_selected_version_and_refreshes_tracking(ui
     expect(panel.get_by_role("button", name="Approve and submit")).to_have_count(0)
 
 
-def test_verified_evidence_improves_a_version_and_survives_pdf_export(ui: Page):
+@pytest.mark.parametrize("from_gap_review", [False, True])
+def test_verified_evidence_improves_a_version_and_survives_pdf_export(ui: Page, from_gap_review):
     save_profile(ui)
     import_job(ui)
     open_workspace(ui)
@@ -363,13 +364,24 @@ def test_verified_evidence_improves_a_version_and_survives_pdf_export(ui: Page):
     expect(missing).to_contain_text("100% of the weighted score")
     expect(missing).to_contain_text("Evidence already in your profile")
     expect(missing).to_contain_text("Cypress")
-    coverage.get_by_text("Review technical requirements").click()
-    coverage.get_by_role("button", name="Use verified evidence").click()
-    preview = coverage.get_by_test_id("verified-evidence-preview")
-    expect(preview).to_contain_text(record)
-    expect(preview).to_contain_text("Coverage 0% → 100%")
-    expect(ui.get_by_test_id("version")).to_contain_text("v1")
-    preview.get_by_role("button", name="Save as new version").click()
+    if from_gap_review:
+        ui.get_by_role("tab", name="Job & skill match").click()
+        panel = ui.get_by_test_id("gap-review")
+        include = panel.get_by_role("switch", name="Include verified Cypress bullet in next résumé")
+        include.check()
+        ui.reload()
+        expect(include).to_be_checked()
+        panel.get_by_role("button", name="Generate résumé with 1 selected bullet").click()
+        expect(panel.get_by_test_id("gap-result")).to_contain_text("1 line verified")
+        panel.get_by_role("link", name="Open application and check resume progress").click()
+    else:
+        coverage.get_by_text("Review technical requirements").click()
+        coverage.get_by_role("button", name="Use verified evidence").click()
+        preview = coverage.get_by_test_id("verified-evidence-preview")
+        expect(preview).to_contain_text(record)
+        expect(preview).to_contain_text("Coverage 0% → 100%")
+        expect(ui.get_by_test_id("version")).to_contain_text("v1")
+        preview.get_by_role("button", name="Save as new version").click()
     expect(ui.get_by_test_id("version")).to_contain_text("v2")
     expect(coverage.get_by_test_id("keyword-coverage")).to_have_text("100%")
     expect(missing).to_have_count(0)
@@ -436,7 +448,7 @@ def test_technical_gap_review_generates_a_new_resume(ui: Page):
     expect(panel).to_contain_text("Why here: Checkout testing happened there.")
     enable = panel.get_by_test_id("gap-add-all").get_by_role("button")
     expect(enable).to_be_disabled()
-    panel.get_by_role("checkbox").check()
+    panel.get_by_role("switch").check()
     enable.click()
     expect(panel.get_by_role("status")).to_contain_text("verified")
     bank = ui.request.get("/profile").json()["experience_bank"]
@@ -446,6 +458,22 @@ def test_technical_gap_review_generates_a_new_resume(ui: Page):
     latest = next(d for d in ui.request.get(f"/applications/{aid}/documents").json() if d["kind"] == "resume")
     coverage = ui.request.get(f"/documents/{latest['id']}/technical-coverage").json()
     assert next(r for r in coverage["rows"] if r["keyword"].lower() == "cypress")["placement"] == "bullet"
+
+
+def test_added_job_gap_review_refreshes_after_a_skill_edit(ui: Page):
+    save_profile(ui)
+    import_job(ui)
+    added = ui.get_by_test_id("added-job")
+    required = added.locator("#a-required")
+    panel = added.get_by_test_id("gap-review")
+    required.fill("Cypress")
+    added.get_by_role("button", name="Save changes").click()
+    expect(panel.get_by_role("textbox")).to_have_value(re.compile(r"^Built Cypress tests"))
+
+    required.fill("Datadog")
+    added.get_by_role("button", name="Save changes").click()
+    expect(panel.get_by_text("Datadog", exact=True)).to_be_visible()
+    expect(panel.get_by_text("Cypress", exact=True)).to_have_count(0)
 
 
 def test_gap_review_validates_the_whole_batch_and_generates_only_once(ui: Page):
@@ -467,8 +495,8 @@ def test_gap_review_validates_the_whole_batch_and_generates_only_once(ui: Page):
         bullet = line if skill in invalid else f"Used {skill} to validate checkout reliability before each release."
         row.get_by_label("Employer or project").select_option("Example Corp (fictional)")
         row.get_by_role("textbox").fill(bullet)
-        row.get_by_role("checkbox").check()
-    ui.get_by_role("button", name="Add 7 lines and update resume once").click()
+        row.get_by_role("switch").check()
+    ui.get_by_role("button", name="Generate résumé with 7 selected bullets").click()
     expect(ui.get_by_test_id("gap-result")).to_contain_text("save your selected bullets together")
     expect(cypress.get_by_role("alert")).to_contain_text("Mention Cypress")
     expect(gatling.get_by_role("alert")).to_contain_text("Mention Gatling")
@@ -478,12 +506,12 @@ def test_gap_review_validates_the_whole_batch_and_generates_only_once(ui: Page):
     ui.get_by_role("tab", name="Job & skill match").click()
     expect(gatling.get_by_role("textbox")).to_have_value(line)
     for row in editors.values():
-        expect(row.get_by_role("checkbox")).to_be_checked()
+        expect(row.get_by_role("switch")).to_be_checked()
     for skill in invalid:
         editors[skill].get_by_role("textbox").fill(f"Used {skill} to validate checkout reliability before each release.")
-        expect(editors[skill].get_by_role("checkbox")).not_to_be_checked()
-        editors[skill].get_by_role("checkbox").check()
-    ui.get_by_role("button", name="Add 7 lines and update resume once").click()
+        expect(editors[skill].get_by_role("switch")).not_to_be_checked()
+        editors[skill].get_by_role("switch").check()
+    ui.get_by_role("button", name="Generate résumé with 7 selected bullets").click()
     expect(ui.get_by_test_id("gap-result")).to_contain_text("7 lines verified")
     ui.get_by_role("link", name="Open application and check resume progress").click()
     expect(ui.get_by_test_id("status-resume")).to_contain_text("v2", timeout=30_000)
@@ -506,7 +534,32 @@ def test_suggest_a_bullet_uses_the_selected_employer_with_empty_text(ui: Page):
         panel.get_by_role("button", name="Suggest a bullet").click()
     expect(panel.get_by_role("textbox")).to_have_value(re.compile(r"^Used Datadog to \["))
     expect(panel.get_by_label("Employer or project")).to_have_value("Example Corp (fictional)")
-    expect(panel.get_by_role("checkbox")).to_be_disabled()
+    expect(panel.get_by_role("switch")).to_be_disabled()
+
+
+def test_related_bullet_is_visible_without_having_to_fill_a_draft(ui: Page):
+    save_profile(ui)
+    profile = ui.request.get("/profile").json()
+    profile.pop("updated_at", None)
+    owner = profile["experience"][0]["company"]
+    source = "Tested REST APIs with Postman and traced integration defects to incorrect record mappings."
+    profile["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
+                                  "status": "verified", "text": source}]
+    assert ui.request.put("/profile", data=profile).ok
+    job = ui.request.post("/jobs", data={"title": "SDET", "company": "Example Shop (fictional)",
+        "description": "Required qualifications:\n- Salesforce", "required_skills": ["Salesforce"]}).json()
+    aid = ui.request.post("/applications", data={"job_id": job["id"]}).json()["id"]
+    ui.goto(f"/ui/#/applications/{aid}?tab=match")
+    panel = ui.get_by_test_id("gap-review")
+    expect(panel.get_by_test_id("related-gap-draft")).to_have_text(source)
+    expect(panel).to_contain_text(owner)
+    expect(panel.get_by_role("textbox")).to_have_count(0)
+    expect(panel.get_by_test_id("proposed-gap-draft")).to_contain_text("If confirmed: Tested Salesforce")
+    bank = ui.request.get("/profile").json()["experience_bank"]
+    assert any(r["status"] == "unverified" and r["text"].startswith("If confirmed: Tested Salesforce") for r in bank)
+    panel.get_by_role("button", name="Review proposed bullet").click()
+    expect(panel.get_by_role("textbox")).to_have_value(re.compile(r"^Tested Salesforce"))
+    expect(panel.get_by_role("switch")).not_to_be_checked()
 
 
 def test_tracking_activity_retries_and_opens_its_document_version(ui: Page):

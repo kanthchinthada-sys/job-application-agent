@@ -101,8 +101,14 @@ def story_cards(profile: Profile, job: JobOut, facts: list[d.Fact], priorities: 
     story_keys = set()
     used = set()
     cards = []
+    priority_order = {role.company: i for i, role in enumerate(profile.experience)}
+    def order(fact):
+        return priority_order.get(_owner(fact), len(priority_order))
+
+    priorities = sorted(priorities, key=lambda p: min((order(evidence[i]) for i in p.fact_ids if i in evidence),
+                                                     default=len(priority_order)))
     for priority in priorities:
-        anchors = [evidence[i] for i in priority.fact_ids if i in evidence and i not in used]
+        anchors = sorted((evidence[i] for i in priority.fact_ids if i in evidence and i not in used), key=order)
         if not anchors:
             continue
         anchor = anchors[0]

@@ -154,7 +154,7 @@ def check(sentence: str, support: list[str], profile: Profile, job: JobOut, ever
     may back numbers only (years of experience). ``tool_owners`` (letters and answers, which name employers): each
     tool must be one the named employer's records show, and one piece of work never joins tools from different
     employers ("I ran Selenium tests through Jenkins pipelines" when Selenium and Jenkins were at two jobs)."""
-    from app import scorecard
+    from app import scorecard, technical_requirements
     from app.vocabulary import find_terms
     everything = evidence_text(profile) if everything is None else everything
     evidence = " ".join(support)
@@ -165,7 +165,8 @@ def check(sentence: str, support: list[str], profile: Profile, job: JobOut, ever
             if re.search(rf"(?<!\w){re.escape(term.lower())}(?!\w)", sentence.lower()):
                 named.add(term)
     for tool in sorted(named):
-        if ats.is_named_tool(tool) and not ats.supports_skill(everything, tool, profile):
+        if (ats.is_named_tool(tool) and not ats.supports_skill(everything, tool, profile)
+                and not technical_requirements.supports(evidence, technical_requirements.options(tool))):
             out.append({"kind": "tool", "detail": f"{tool} is not in your profile"})
     nums = lambda t: set(_NUMBER.findall(t)) | {w.lower() for w in NUMBER_WORDS.findall(t)}
     extra = sorted(nums(sentence) - nums(evidence) - nums(job.title) - nums(" ".join(context or [])))

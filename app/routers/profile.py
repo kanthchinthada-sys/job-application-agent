@@ -9,7 +9,7 @@ import binascii
 
 from app import bank, repository, resume_import
 from app.dependencies import get_connection
-from app.errors import NotFoundError
+from app.errors import ConflictError, NotFoundError
 from app.schemas import BankRecord, Profile, ProfileOut, RecordStatus, SkillGroup
 
 router = APIRouter(prefix="/profile", tags=["profile"])
@@ -110,6 +110,8 @@ def set_status(record_id: str, body: StatusUpdate, conn: Conn):
     bank_records = list(profile.experience_bank)
     for i, r in enumerate(bank_records):
         if r.id == record_id:
+            if body.status == "verified" and bank.is_review_draft(r.text):
+                raise ConflictError("Confirm what you actually did using Add direct experience on the job's Match tab.")
             bank_records[i] = r.model_copy(update={"status": body.status, "status_note": body.status_note})
             repository.save_profile(conn, profile.model_copy(update={"experience_bank": bank_records}))
             return bank_records[i]

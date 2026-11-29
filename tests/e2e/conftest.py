@@ -60,6 +60,9 @@ class E2EFakeLLM:
         if "company" in props and self.intake_gate is not None:
             self.intake_gate.wait(20)
             return self.intake_answer or {}
+        if "review_bullet" in props and "Target requirement: Salesforce" in user:
+            return {"text": "Tested REST APIs with Postman and traced integration defects to incorrect record mappings.",
+                    "review_bullet": "If confirmed: Tested Salesforce API integrations with Postman and traced defects to incorrect record mappings."}
         if {"based_on", "why"} <= props.keys():      # a technical gap's line, written at the best-fitting employer
             return {"owner": "Example Corp (fictional)", "based_on": [], "why": "Checkout testing happened there.",
                     "text": "Built Cypress tests for the checkout flow, checking form validation errors and payment "

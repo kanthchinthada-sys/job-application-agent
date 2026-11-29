@@ -69,8 +69,9 @@ const UNKNOWN_COMPANY = 'Unknown company';
     @if (added(); as a) {
       <div class="card" data-testid="added-job">
         <h2>Check the details</h2>
-        @if (a.job.pending_technical_gaps) {
-          <app-gap-review-panel [jobId]="a.job.id" />
+        @if (a.job.pending_technical_gaps && aiState() !== 'pending') {
+          <app-gap-review-panel [jobId]="a.job.id"
+            [requirementsKey]="a.job.required_skills.join('|') + '/' + a.job.preferred_skills.join('|')" />
         }
         @if (aiState() === 'pending') {
           <div class="msg info" data-testid="ai-pending">The local AI is checking the highlighted fields in the background.

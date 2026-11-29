@@ -3,7 +3,7 @@
 import sqlite3
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field, StringConstraints
 
 from app import gap_review
@@ -33,12 +33,23 @@ def list_gaps(conn: Conn, job_id: int | None = None):
     return gap_review.list_suggestions(conn, job_id)
 
 
+@router.get("/experience-gaps/verified")
+def list_verified_examples(job_id: int, conn: Conn):
+    return gap_review.verified_options(conn, job_id)
+
+
 @router.post("/experience-gaps/{suggestion_id}/draft")
 def draft_gap(suggestion_id: int, request: Request, conn: Conn, again: bool = False, owner: str | None = None):
-    """The AI writes the line for this gap, at the employer or project where the skill fits best. Nothing is
-    added to your bank until you confirm it is true."""
+    """Draft a gap bullet. Conditional suggestions are saved to the bank as unverified review records."""
     from app.dependencies import llm as account_llm
     return gap_review.draft(conn, account_llm(request), suggestion_id, again, owner=owner)
+
+
+@router.post("/experience-gaps/{suggestion_id}/bank-review")
+def save_for_review(suggestion_id: int, request: Request, conn: Conn):
+    from app.dependencies import llm as account_llm
+
+    return gap_review.stage_review(conn, suggestion_id, account_llm(request))
 
 
 @router.post("/experience-gaps/{suggestion_id}/confirm")
@@ -55,8 +66,11 @@ class ConfirmItem(StrictModel):
 
 
 class ConfirmGaps(StrictModel):
-    items: Annotated[list[ConfirmItem], Field(min_length=1, max_length=200)]
+    items: Annotated[list[ConfirmItem], Field(max_length=200)]
     confirmed: Literal[True]
+    job_id: Annotated[int, Field(gt=0)] | None = None
+    verified_ids: Annotated[list[Annotated[str, StringConstraints(pattern=r"^[A-Z]{2,5}\d{2,3}$")]],
+                            Field(max_length=200)] = Field(default_factory=list)
     allow_partial: bool = False
     report_errors: bool = False
 
@@ -64,9 +78,12 @@ class ConfirmGaps(StrictModel):
 @router.post("/experience-gaps/confirm")
 def confirm_gaps(body: ConfirmGaps, request: Request, conn: Conn):
     """Add every line you confirmed as true in one go: each job's resume is then written once, for all of them."""
+    if not body.items and not body.verified_ids:
+        raise HTTPException(422, "Select at least one bullet for the résumé.")
     records, apps, rejected = gap_review.confirm_many(
         conn, [(i.id, i.owner, i.text) for i in body.items],
-        allow_partial=body.allow_partial, report_errors=body.report_errors)
+        allow_partial=body.allow_partial, report_errors=body.report_errors,
+        job_id=body.job_id, verified_ids=tuple(body.verified_ids))
     prep = preparer(request)
     return {"record_ids": records, "application_ids": apps,
             "rejected": rejected,

@@ -5,7 +5,7 @@ import { firstValueFrom, Observable } from 'rxjs';
 import {
   AIMatchReport, AiSettings, AiStatus, Application, BankImportReport, BankRecord, RecordStatus, BoardSearch, Doc, ExtractedSkills, Handoff, Health, ImportedJob, Job, MatchReport,
   NewJob, QuickAdd, ResumeImport, CountryOption, SearchResult, FoundJob, ApplyResult, ApifyRun, ApifySettings, Preparation, Me, Requirements,
-  Activity, IntakeStatus, GapSuggestion, SearchFilters, SearchPreset, InterviewPrep, SectionEdit, SectionReview, BenchmarkResult,
+  Activity, IntakeStatus, GapSuggestion, VerifiedGapEvidence, SearchFilters, SearchPreset, InterviewPrep, SectionEdit, SectionReview, BenchmarkResult,
   TechnicalCoverage, EvidencePreview, ResumePdfCheck, AutoApplySetup, AutoApplyRun, AutoApplyApproval, AutoApplyScreening } from './models';
 
 /** An error from the backend, with its readable message (FastAPI's "detail"). */
@@ -169,6 +169,10 @@ export class Api {
       '/profile/experience-line', body));
   }
   saveProfile(profile: unknown) { return this.call(this.http.put('/profile', profile)); }
+  verifiedGapEvidence(jobId: number) {
+    return this.call(this.http.get<VerifiedGapEvidence[]>('/experience-gaps/verified',
+      { params: { job_id: jobId } }));
+  }
   experienceGaps(jobId?: number) {
     const params: Record<string, string> = jobId === undefined ? {} : { job_id: String(jobId) };
     return this.call(this.http.get<GapSuggestion[]>('/experience-gaps', { params }));
@@ -184,9 +188,13 @@ export class Api {
     return this.call(this.http.post<{ record_id: string; application_id: number; preparation: Preparation }>(
       `/experience-gaps/${id}/confirm`, { owner, text, confirmed: true }));
   }
-  confirmGaps(items: { id: number; owner: string; text: string }[]) {
+  saveGapForReview(id: number) {
+    return this.call(this.http.post<BankRecord>(`/experience-gaps/${id}/bank-review`, {}));
+  }
+  confirmGaps(items: { id: number; owner: string; text: string }[], jobId?: number, verifiedIds: string[] = []) {
     return this.call(this.http.post<{ record_ids: string[]; application_ids: number[]; preparations: Preparation[];
-      rejected: Record<number, string> }>('/experience-gaps/confirm', { items, confirmed: true, report_errors: true }));
+      rejected: Record<number, string> }>('/experience-gaps/confirm',
+      { items, confirmed: true, report_errors: true, job_id: jobId, verified_ids: verifiedIds }));
   }
   dismissGap(id: number) { return this.call(this.http.delete(`/experience-gaps/${id}`)); }
   savedSearches() { return this.call(this.http.get<SearchPreset[]>('/search/saved')); }

@@ -136,6 +136,7 @@ def _years_and_identity(profile: Profile) -> str:
 
 def build_prompt(profile: Profile, job: JobOut, plan, roles_in: list[tuple[int, list[tuple[str, str]]]],
                  priorities: list[dict]) -> str:
+    from app.tailoring import _posting_terms_for
     from app.posting import focus_text
     recs = {r.id: r.text for r in profile.experience_bank}
     lines = [f"JOB: {job.title} at {job.company}",
@@ -162,7 +163,9 @@ def build_prompt(profile: Profile, job: JobOut, plan, roles_in: list[tuple[int, 
         e = profile.experience[role_index]
         when = f"{e.start_date} - {e.end_date or 'present (CURRENT role)'}"
         lines.append(f"R{role_index + 1}: {e.title} at {e.company} ({when})")
-        lines += [f"  {rid}: {text}" for rid, text in items]
+        for rid, text in items:
+            terms = _posting_terms_for(text, job)
+            lines.append(f"  {rid}: {text}" + (f"\n    Supported posting terms: {', '.join(terms)}" if terms else ""))
     # summary-only evidence: records of the main priorities that are not under a role above (e.g. projects)
     shown = {rid for _, items in roles_in for rid, _ in items}
     extra = [rid for e in priorities for rid in e["records"] if rid not in shown and rid in recs]

@@ -1502,7 +1502,7 @@ def check_rewording(original: str, new: str, job: JobOut, max_growth: int | None
         return "empty"
     if max_growth is not None and len(new.split()) > len(original.split()) + max_growth:
         return "grew too much"
-    from app import scorecard
+    from app import scorecard, technical_requirements
     if scorecard.ownership(new)[0] > scorecard.ownership(original)[0] + 1 and scorecard.ownership(new)[1] == "owner":
         return f"claims more ownership than the original (\"{scorecard.first_verb(original)}\" -> " \
                f"\"{scorecard.first_verb(new)}\")"
@@ -1515,14 +1515,16 @@ def check_rewording(original: str, new: str, job: JobOut, max_growth: int | None
     for skill in terms:
         pattern = rf"(?<!\w){re.escape(skill.lower())}(?!\w)"
         if (re.search(pattern, ln) and not re.search(pattern, lo) and not ats.find_evidence(original, skill)
-                and not ats.resume_has(original, skill)):                # same words in another form
+                and not ats.resume_has(original, skill)
+                and not technical_requirements.supports(original, technical_requirements.options(skill))):
             return f"added job skill not in the original: {skill}"   # allowed only if the original evidences it
     # and never a tool the original doesn't name, whether the posting asks for it or not
     from app.vocabulary import find_terms
     tools_new = {n for _, _, n in find_terms(new) if ats.is_named_tool(n)}
     tools_old = {n for _, _, n in find_terms(original)}
     for tool in sorted(tools_new - tools_old):
-        if not ats.supports_skill(original, tool):
+        if not ats.supports_skill(original, tool) and not technical_requirements.supports(
+                original, technical_requirements.options(tool)):
             return f"added a tool not in the original: {tool}"
     backed = {w for skill in job.required_skills + job.preferred_skills
               if ats.find_evidence(original, skill) for w in _words(skill)}
@@ -1551,12 +1553,14 @@ def _ask(llm: LLMClient, system: str, user: str, model_cls, purpose: str = "resu
 def _posting_terms_for(bullet: str, job: JobOut, limit: int = 3) -> list[str]:
     """Posting keywords this bullet already proves under another name (e.g. Appium -> mobile testing).
     The AI is told it may use them: that is how an honest resume picks up the posting's exact words."""
-    low = bullet.lower()
+    from app import technical_requirements
+
     out = []
     for k in job.required_skills + job.preferred_skills:
-        if len(out) >= limit or len(k.split()) > 4:
+        if len(out) >= limit:
             break
-        if not re.search(rf"(?<!\w){re.escape(k.lower())}(?!\w)", low) and ats.find_evidence(bullet, k):
+        if (len(k.split()) <= 4 and not ats.keyword_in(bullet, k)
+                and technical_requirements.supports(bullet, technical_requirements.options(k))):
             out.append(k)
     return out
 
@@ -1694,7 +1698,7 @@ def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut,
 
 
 def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
-           confirmed_gap_ids: tuple[str, ...] = ()) -> tuple[str, dict]:
+           confirmed_gap_ids: tuple[str, ...] = (), coverage_record_ids: tuple[str, ...] = ()) -> tuple[str, dict]:
     """plan: the shared job analysis (app/selection.plan) when the caller already made it."""
     from app import metrics
     shared_plan = plan
@@ -1709,7 +1713,8 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     keep_exact: set[str] = set()            # bullets with a caveat or wording just confirmed by the candidate
     if bank.verified(profile):
         # Experience bank: choose the evidence for this job first, then write around it.
-        plan = sel.plan(profile, job, confirmed_gap_ids) if confirmed_gap_ids else shared_plan or sel.plan(profile, job)
+        priority_ids = tuple(dict.fromkeys((*confirmed_gap_ids, *coverage_record_ids)))
+        plan = sel.plan(profile, job, priority_ids) if priority_ids else shared_plan or sel.plan(profile, job)
         records = {r.id: r for r in profile.experience_bank}
         for ids in plan.selected.values():
             for rid in ids:
@@ -1823,8 +1828,14 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
                                        "unsupported": [{"kind": "check", "detail": p} for p in c["problems"]],
                                        "records": [{"id": i} for i in c["records"]], "decision": c["action"],
                                        "sentence": c["now"] or ""})
-        if len(writer["summary"]) >= 3:
-            summary, summary_notes = resume_writer.fit_summary(writer["summary"], writer["reserve"], summary_lines,
+        written, reserve = writer["summary"], writer["reserve"]
+        project_records = {r.id for r in profile.experience_bank if r.owner_kind == "project"}
+        employment = [s for s in written if not project_records.intersection(writer["sentence_records"].get(s, []))]
+        if len(employment) >= 3:
+            written = employment
+            reserve = [s for s in reserve if not project_records.intersection(writer["sentence_records"].get(s, []))]
+        if len(written) >= 3:
+            summary, summary_notes = resume_writer.fit_summary(written, reserve, summary_lines,
                                                                SUMMARY_MIN_LINES, SUMMARY_MAX_LINES)
             source, moved = "ai_written", []
             # where each printed summary sentence comes from (record IDs, for you only)

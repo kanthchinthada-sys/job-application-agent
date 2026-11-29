@@ -87,6 +87,7 @@ ALIASES = {
     "rest api": "REST APIs", "rest apis": "REST APIs", "restful apis": "REST APIs", "restful api": "REST APIs",
     "restful": "REST APIs", "llms": "LLM", "large language models": "LLM", "large language model": "LLM",
     "retrieval-augmented generation": "RAG", "retrieval augmented generation": "RAG",
+    "powerbi": "Power BI",
     "model context protocol": "MCP", "google cloud": "GCP", "google cloud platform": "GCP",
     "amazon web services": "AWS", "k8s": "Kubernetes", "postgres": "PostgreSQL", "golang": "Go",
     "node": "Node.js", "nodejs": "Node.js", "reactjs": "React", "react.js": "React", "vue.js": "Vue",

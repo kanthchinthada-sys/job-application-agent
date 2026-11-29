@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
-from app import ats, evidence, posting, vocabulary
+from app import ats, bank, evidence, posting, vocabulary
 
 _SAME_SKILL = {"user acceptance testing": "uat", "uat testing": "uat", "on call": "on-call",
                "continuous integration/continuous delivery": "ci/cd"}
@@ -29,11 +29,29 @@ _PROVIDER_TOOLS = frozenset(vocabulary.TOOLS)
 _PRACTICE_WORDING = {
     "model training": re.compile(r"\btrain(?:ed|ing|s)?\b.{0,40}\b(?:ml|machine learning) models?\b", re.I),
     "data pipelines": re.compile(r"\bpipelines?\b.{0,45}\bdatasets?\b", re.I),
+    "system design": re.compile(r"\bdesign(?:ed|ing|s)?\b[^.;]{0,45}\b(?:application|system|service) architecture\b", re.I),
+    "rag": re.compile(r"\bretriev\w*\b[^.;]{0,100}\b(?:to (?:ground|inform|generate|condition)|"
+                      r"so (?:the )?generated|as context for)\b[^.;]{0,75}"
+                      r"\b(?:LLMs?|models?|resumes?|cover letters?|answers?|responses?|outputs?|drafts?)\b", re.I),
+    "vector search": re.compile(r"\b(?:retriev\w*|match\w*|search\w*)\b(?:(?!\b(?:without|never)\b)[^.;]){0,110}"
+                                r"\b(?:pgvector|embeddings?|vector databases?)\b|"
+                                r"\b(?:pgvector|embeddings?|vector databases?)\b(?:(?!\b(?:without|never)\b)[^.;]){0,70}"
+                                r"\b(?:retriev\w*|similarity searches?)\b", re.I),
     "alerting": re.compile(r"\b(?:configur\w*|defin\w*|writ\w*|wrote|tun\w*|set up|maintain\w*|build\w*|built|"
                            r"validat\w*|test\w*|implement\w*|creat\w*)\b[^.;]{0,100}"
                            r"\b(?:alerts?|alert rules?|alertmanager routing|pagerduty notifications?)\b", re.I),
 }
-_RELATED_TOOLS = {"datadog": ("prometheus", "grafana", "alertmanager", "opensearch", "sentry", "new relic", "dynatrace")}
+_RELATED_TOOLS = {
+    "datadog": ("prometheus", "grafana", "alertmanager", "opensearch", "sentry", "new relic", "dynatrace"),
+    "power bi": ("power platform", "tableau", "looker", "data reconciliation"),
+    "salesforce": ("crm", "rest apis", "api integration", "source-to-target mapping"),
+    "sap": ("erp", "source-to-target mapping", "data reconciliation", "integration testing"),
+    "gemini": ("openai", "claude", "ollama", "llm evaluation", "claude code", "github copilot"),
+    "google adk": ("tool calling", "mcp", "ai agents", "agentic workflows"),
+    "aws bedrock": ("claude", "openai", "llm evaluation", "rag", "claude code", "github copilot"),
+    "serverless": ("aws lambda", "cloud functions", "event-driven architecture", "containerized services", "kubernetes"),
+    "multi-agent systems": ("agentic workflows", "tool calling", "ai agents", "mcp"),
+}
 _NEGATED = re.compile(r"\b(?:did not|didn['’]t|never|without|no hands-on experience)\s+"
                       r"(?:use|implement|build|test|work with|experience with)?", re.I)
 
@@ -110,6 +128,8 @@ def mentions(text: str, terms: tuple[str, ...]) -> bool:
 
 def supports(text: str, terms: tuple[str, ...]) -> bool:
     """A skill named only in a disclaimer is not proof."""
+    if bank.is_review_draft(text):
+        return False
     for term in terms:
         line = re.sub(r"\bRAG[- ]style\b", "", text, flags=re.I) if term == "rag" else text
         if mentions(line, (term,)) and not any(
@@ -120,7 +140,19 @@ def supports(text: str, terms: tuple[str, ...]) -> bool:
 
 def relates(text: str, terms: tuple[str, ...]) -> bool:
     """Show transferable experience without crediting a different product as direct evidence."""
-    return any((alternatives := _RELATED_TOOLS.get(term)) and supports(text, alternatives) for term in terms)
+    return related_strength(text, terms) > 0
+
+
+def related_strength(text: str, terms: tuple[str, ...]) -> int:
+    """Prefer the closest documented activity when choosing a transferable example."""
+    strength = 0
+    for term in terms:
+        alternatives = _RELATED_TOOLS.get(term, ())
+        for i, signal in enumerate(alternatives):
+            if supports(text, (signal,)):
+                strength = max(strength, len(alternatives) - i)
+                break
+    return strength
 
 
 def profile_evidence(profile, terms: tuple[str, ...]) -> str | None:

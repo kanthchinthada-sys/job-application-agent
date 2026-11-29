@@ -21,6 +21,12 @@ import { Doc, EvidencePreview, ResumePdfCheck, TechnicalCoverage, TechnicalRequi
           <p class="small muted">Add technical requirements from the full job posting to calculate coverage.</p>
         } @else {
           <p class="small muted">Required terms count twice. Employers set their own screening criteria.</p>
+          <div class="small" data-testid="coverage-target">
+            <b>Target 90%</b> · {{ match.score >= 90 ? 'Met' : 'Below target' }}
+            @if (supportedCoverage() < 90) {
+              · {{ displayScore(supportedCoverage()) }} supported by current evidence
+            }
+          </div>
           @if (missing().length) {
             <div class="requirement" data-testid="missing-technical-skills">
               <b>Missing from this résumé · {{ missingPercent() }}% of the weighted score</b>
@@ -128,6 +134,13 @@ export class ResumeCoverage {
   protected readonly needsEvidence = computed(() => this.missing().filter(row => ['transferable', 'gap'].includes(row.placement)));
   protected readonly hasBankSuggestions = computed(() => this.missing().some(row => row.needs_bank_evidence));
   protected readonly missingPercent = computed(() => Number((100 - (this.coverage()?.score ?? 0)).toFixed(1)));
+  protected readonly supportedCoverage = computed(() => {
+    const match = this.coverage();
+    if (!match) return 0;
+    const missingWithEvidence = this.backed().reduce((total, row) => total + (row.required ? 2 : 1), 0);
+    const total = 2 * match.required.total + match.preferred.total;
+    return total ? Number((100 * (2 * match.required.covered + match.preferred.covered + missingWithEvidence) / total).toFixed(1)) : 0;
+  });
   protected readonly ordered = computed(() => [...this.missing(), ...(this.coverage()?.rows ?? [])
     .filter(row => ['bullet', 'skills', 'mention'].includes(row.placement))]);
   protected readonly labels: Record<TechnicalRequirement['placement'], string> = {

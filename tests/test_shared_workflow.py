@@ -33,6 +33,19 @@ def test_one_evidence_selection_feeds_the_summary_and_the_letter():
     assert any(t in by_id[f] for f in priorities[0].fact_ids for t in first)     # the same records as the summary
 
 
+def test_cover_letter_leads_with_matching_employment_before_personal_project():
+    from app import cover_letter
+
+    profile = with_bank()
+    company = profile.experience[0].company
+    facts = [drafting.Fact(id="F1", text="Project Search: Built a prototype that retrieved evidence from saved records."),
+             drafting.Fact(id="F2", text=f"At {company} as Engineer: Validated distributed APIs and investigated deployment logs.")]
+    priorities = [drafting.Priority(requirement="Retrieve evidence", fact_ids=["F1"]),
+                  drafting.Priority(requirement="Validate deployed APIs", fact_ids=["F2"])]
+    cards = cover_letter.story_cards(profile, FDE_JOB, facts, priorities)
+    assert [card.facts[0].id for card in cards] == ["F2", "F1"]
+
+
 def test_a_gap_in_the_screen_is_kept_as_missing_never_claimed():
     p = with_bank()
     posting = job("Senior SDET", "Required Qualifications:\nJava test automation frameworks\nRust services\n"

@@ -53,8 +53,21 @@ def _make_draft(conn, llm, application_id: int, kind: str, question: str = "", p
     if kind == "resume":
         from app import gap_review
 
+        coverage_ids = ()
+        latest = next((doc for doc in repository.list_documents(conn, application_id) if doc.kind == "resume"), None)
+        if latest:
+            try:
+                previous = tailoring.TailoredResume.model_validate_json(latest.content)
+            except ValidationError:
+                pass
+            else:
+                missing = [row for row in resume_match.analyze(previous, profile, job).rows
+                           if row.placement == "verified" and row.options]
+                missing.sort(key=lambda row: not row.required)
+                coverage_ids = tuple(dict.fromkeys(row.options[0].record_id for row in missing))[:6]
         content, review = tailoring.tailor(llm, profile, job, plan=plan,
-                                           confirmed_gap_ids=gap_review.approved_record_ids(conn, job.id))
+                                           confirmed_gap_ids=gap_review.approved_record_ids(conn, job.id),
+                                           coverage_record_ids=coverage_ids)
         return repository.add_document(conn, application_id, "resume", "", content, "ai", llm.model, review)
     text, draft_review = drafting.draft(llm, profile, job, kind, question, plan=plan, legacy=legacy)
     return repository.add_document(conn, application_id, kind, question, text, "ai", llm.model, draft_review.model_dump())

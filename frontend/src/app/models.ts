@@ -225,7 +225,12 @@ export interface GapSuggestion {
   id: number; job_id: number; job_title: string; job_company: string;
   skill: string; requirement: string; owner_hint: string | null; example: string;
   draft_owner?: string | null; draft_text?: string | null; draft_note?: string | null; draft_is_example?: boolean;
+  draft_is_related?: boolean;
+  record_id?: string | null;
+  review_text?: string | null;
 }
+
+export interface VerifiedGapEvidence { keyword: string; options: VerifiedEvidence[]; }
 export interface SearchFilters { title: string; country: string; date_from: string; date_to: string; }
 export interface SearchPreset { id: number; name: string; filters: SearchFilters; last_run_at: string | null; }
 export interface InterviewPrep {

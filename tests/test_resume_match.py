@@ -60,6 +60,33 @@ def test_verified_match_preview_revalidates_approval_and_keeps_versions(client, 
     assert not fake_llm.calls
 
 
+def test_one_batch_adds_old_verified_evidence_and_new_confirmed_evidence(client, db_path, profile_data, make_job):
+    owner = profile_data["experience"][0]["company"]
+    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
+        "status": "verified", "text": "Implemented Cypress regression tests for checkout and checked form validation."}]
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="SDET", description="Required skills:\n- Cypress\n- Gatling",
+                   required_skills=["Cypress", "Gatling"], preferred_skills=[])
+    old = _draft(client, db_path, profile_data, make_job, job)
+    params = {"job_id": job["id"]}
+    verified = client.get("/experience-gaps/verified", params=params).raise_for_status().json()
+    assert [(r["keyword"], r["options"][0]["record_id"]) for r in verified] == [("Cypress", "EX01")]
+    gap = client.get("/experience-gaps", params=params).raise_for_status().json()[0]
+    base = {**params, "verified_ids": ["EX01"], "confirmed": True, "report_errors": True}
+    payload = {**base, "items": [{"id": gap["id"], "owner": owner,
+                                 "text": "If confirmed: Ran Gatling load checks before the release."}]}
+    rejected = client.post("/experience-gaps/confirm", json=payload).raise_for_status().json()
+    assert not rejected["record_ids"] and not rejected["application_ids"] and rejected["rejected"]
+    payload["items"][0]["text"] = "Ran Gatling load checks on the payments API during release validation."
+    accepted = client.post("/experience-gaps/confirm", json=payload).raise_for_status().json()
+    assert accepted["application_ids"] == [old.application_id] and len(accepted["record_ids"]) == 2
+    client.app.state.preparer.wait()
+    versions = client.get(f"/applications/{old.application_id}/documents").raise_for_status().json()
+    assert [doc["version"] for doc in versions] == [2, 1]
+    coverage = client.get(f"/documents/{versions[0]['id']}/technical-coverage").raise_for_status().json()
+    assert coverage["score"] == 100 and all(row["placement"] == "bullet" for row in coverage["rows"])
+
+
 def test_pdf_check_reports_keyword_and_reading_order_loss(client, db_path, profile_data, make_job, monkeypatch):
     from app import resume_match, resume_render, tailoring
     from app.schemas import JobOut, Profile
@@ -129,3 +156,75 @@ def test_activity_can_show_alerting_without_claiming_a_different_tool():
     assert not requirements.supports("Built Grafana dashboards for CPU usage.", requirements.options("Alerting"))
     assert not requirements.supports("Never configured Prometheus alert rules.", requirements.options("Alerting"))
     assert requirements.supports("Set up Datadog monitors for API latency.", requirements.options("Datadog"))
+
+
+def test_named_platform_gaps_have_related_bullets_and_documented_generation_counts_as_rag(
+        client, profile_data, make_job, fake_llm):
+    from app import technical_requirements as requirements
+
+    owner = profile_data["experience"][0]["company"]
+    profile_data["experience_bank"] = [
+        {"id": "EX01", "owner": owner, "owner_kind": "experience", "status": "verified",
+         "text": "Implemented retrieval over verified records so generated answers could be traced to their sources."},
+        {"id": "EX02", "owner": owner, "owner_kind": "experience", "status": "verified",
+         "text": "Validated data reconciliation, source-to-target mapping, and REST APIs for reporting workflows."},
+    ]
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="Forward Deployed Engineer", description="Required skills:\n- Salesforce\n- SAP\n- POWERBI\n- RAG",
+                   required_skills=["Salesforce", "SAP", "POWERBI", "RAG"], preferred_skills=[])
+    rows = client.get(f"/jobs/{job['id']}/requirements").raise_for_status().json()["rows"]
+    assert {row["requirement"]: row["strength"] for row in rows} == {
+        "Salesforce": "transferable", "SAP": "transferable", "POWERBI": "transferable", "RAG": "direct"}
+    gaps = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()
+    assert {requirements.key(r["skill"]) for r in gaps} == {"salesforce", "sap", "power bi"}
+    bullet = "Validated source-to-target mapping and reconciled reporting data to check integration behavior."
+    fake_llm.answer = {"text": bullet}
+    for gap in gaps:
+        path = f"/experience-gaps/{gap['id']}"
+        draft = client.post(f"{path}/draft").raise_for_status().json()
+        assert draft["draft_is_related"] and draft["draft_owner"] == owner
+        assert draft["draft_text"] == bullet
+        assert "remains unverified" in draft["draft_note"]
+        assert client.post(f"{path}/draft").raise_for_status().json()["draft_text"] == bullet
+        assert client.post(f"{path}/confirm", json={"owner": owner, "text": draft["draft_text"],
+                                                    "confirmed": True}).status_code == 409
+    assert len(fake_llm.calls) == 3
+    fake_llm.answer = {"text": "Led SAP implementation and migrated reporting workflows across all enterprise systems."}
+    sap = next(gap for gap in gaps if gap["skill"] == "SAP")
+    rejected = client.post(f"/experience-gaps/{sap['id']}/draft?again=true").raise_for_status().json()
+    assert rejected["draft_text"] == profile_data["experience_bank"][1]["text"]
+    assert not requirements.supports("Validated RAG-style retrieval of OpenSearch diagnostic logs.", ("rag",))
+
+
+def test_cloud_ai_requirements_separate_transferable_work_from_vector_search():
+    from app import technical_requirements as requirements
+
+    assert requirements.supports("Built a pgvector-backed retrieval layer to select verified records.", ("vector search",))
+    assert not requirements.supports("Generated embeddings for a dataset without a retrieval workflow.", ("vector search",))
+    models = "Compared output quality across OpenAI and Claude-backed configurations."
+    for term in ("gemini", "aws bedrock"):
+        assert requirements.relates(models, (term,))
+        assert not requirements.supports(models, (term,))
+    workflow = "Built AI agents that call tools to complete automated support workflows."
+    for term in ("google adk", "multi-agent systems"):
+        assert requirements.relates(workflow, (term,))
+        assert not requirements.supports(workflow, (term,))
+    deployment = "Deployed containerized services with health checks and structured logging."
+    assert requirements.relates(deployment, ("serverless",))
+    assert not requirements.supports(deployment, ("serverless",))
+
+
+def test_uncatalogued_gap_can_use_model_selected_verified_evidence(client, profile_data, make_job, fake_llm):
+    owner = profile_data["experience"][0]["company"]
+    source = "Validated Databricks transformation rules and reconciled reporting data against source records."
+    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
+                                      "status": "verified", "text": source}]
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="Data Engineer", description="Required skills:\n- Snowflake", required_skills=["Snowflake"],
+                   preferred_skills=[])
+    gap = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()[0]
+    answer = {"owner": owner, "text": source, "related": True, "why": "Related data validation work."}
+    fake_llm.queue = [{**answer, "based_on": ["EX99"]}, {**answer, "based_on": ["EX01"]}]
+    draft = client.post(f"/experience-gaps/{gap['id']}/draft").raise_for_status().json()
+    assert draft["draft_is_related"] and draft["draft_text"] == source
+    assert "Cite numbered evidence" in fake_llm.calls[1]["user"]

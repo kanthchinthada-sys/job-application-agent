@@ -190,6 +190,13 @@ def letter_examples(profile: Profile, job: JobOut, facts: list[Fact], plan) -> t
               and not _NOT_FOR_LETTER.search(e["ask"])]
     priorities = [Priority(requirement=e["ask"], fact_ids=ids) for e in chosen
                   if (ids := [f for f in map(fid, e["records"]) if f])][:LETTER_EXAMPLES]
+    caveats = {r.id for r in profile.experience_bank if r.caveat}
+    recent = [f for rid in plan.recent_ai_ids if rid not in caveats and (f := fid(rid))]
+    if recent:
+        employment = {f.id for f in facts if f.text.startswith("At ")}
+        priorities.sort(key=lambda p: not employment.intersection(p.fact_ids))
+        priorities = [Priority(requirement="AI-assisted engineering in the current role", fact_ids=recent),
+                      *priorities][:LETTER_EXAMPLES]
     if not priorities:
         return plan_letter_from_plan(profile, job, facts, plan)
     context = [f for e in chosen[LETTER_EXAMPLES:LETTER_EXAMPLES + 2] for f in map(fid, e["records"][:1]) if f]
