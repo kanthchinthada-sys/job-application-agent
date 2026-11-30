@@ -1,9 +1,12 @@
 from datetime import date, timedelta
 
+import pytest
+
 from app import job_search
 
 
-def test_related_draft_stages_an_unverified_record_until_direct_confirmation(client, profile_data, make_job, fake_llm):
+@pytest.mark.parametrize("from_bank", [False, True])
+def test_related_draft_stays_unverified_until_the_user_confirms_it(client, profile_data, make_job, fake_llm, from_bank):
     owner = profile_data["experience"][0]["company"]
     source = "Validated Kubernetes workload readiness and investigated application logs during deployment checks."
     profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
@@ -34,14 +37,22 @@ def test_related_draft_stages_an_unverified_record_until_direct_confirmation(cli
     bank = client.get("/profile").json()["experience_bank"]
     assert [(r["id"], r["text"]) for r in bank] == [("EX01", source), (record["id"], revised)]
     assert client.get(f"/jobs/{job['id']}/requirements").json()["rows"][0]["strength"] == "transferable"
-    assert client.patch(f"/profile/bank/{record['id']}", json={"status": "verified"}).status_code == 409
-    confirm = {"owner": owner, "text": revised, "confirmed": True}
-    assert client.post(f"{url}/confirm", json=confirm).status_code == 409
-    confirm["text"] = revised.removeprefix("If confirmed: ")
-    saved = client.post(f"{url}/confirm", json=confirm).raise_for_status().json()
-    assert saved["record_id"] == record["id"]
+    text = revised.removeprefix("If confirmed: ")
+    if from_bank:
+        status_path = f"/profile/bank/{record['id']}"
+        stale = client.patch(status_path, json={"status": "verified", "expected_text": proposal})
+        assert stale.status_code == 409
+        saved = client.patch(status_path, json={"status": "verified", "expected_text": revised}).raise_for_status().json()
+        assert saved["id"] == record["id"] and saved["text"] == text
+    else:
+        confirm = {"owner": owner, "text": revised, "confirmed": True}
+        assert client.post(f"{url}/confirm", json=confirm).status_code == 409
+        saved = client.post(f"{url}/confirm", json={**confirm, "text": text}).raise_for_status().json()
+        assert saved["record_id"] == record["id"]
     bank = client.get("/profile").json()["experience_bank"]
-    assert next(r for r in bank if r["id"] == record["id"])["status"] == "verified"
+    verified = next(r for r in bank if r["id"] == record["id"])
+    assert verified["status"] == "verified" and verified["text"] == text
+    assert client.get(f"/jobs/{job['id']}/requirements").json()["rows"][0]["strength"] == "direct"
 
 
 def test_technical_gap_review_creates_an_append_only_resume(client, profile_data, make_job, fake_llm):

@@ -254,6 +254,10 @@ def merge(existing: list[BankRecord], new: list[BankRecord]) -> list[BankRecord]
 REVIEW_PREFIX = "If confirmed: "
 _PLACEHOLDER_TEXT = re.compile(r"^\s*(if confirmed:|write something|lorem ipsum|todo\b|tbd\b|placeholder|add (a|an|your) |"
                                r"describe |enter |type here|new record|untitled)", re.IGNORECASE)
+_UNFILLED_DETAILS = re.compile(
+    r"[\[\]{}]|<[^>]+>|\b(?:TODO|TBD|insert here|if you used|describe how|example if true|draft only if true)\b",
+    re.IGNORECASE,
+)
 
 
 def is_placeholder(text: str) -> bool:
@@ -262,6 +266,10 @@ def is_placeholder(text: str) -> bool:
 
 def is_review_draft(text: str) -> bool:
     return text.strip().casefold().startswith(REVIEW_PREFIX.strip().casefold())
+
+
+def has_unfilled_details(text: str) -> bool:
+    return bool(_UNFILLED_DETAILS.search(text))
 
 
 def verified(profile: Profile) -> list[BankRecord]:

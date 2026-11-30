@@ -271,7 +271,7 @@ def confirm(conn, suggestion_id: int, owner_name: str, text: str, in_transaction
         if row["state"] != "pending":
             raise ConflictError("That technical gap has already been dismissed.")
         skill = row["skill"]
-        if text == row["example"] or bank.is_review_draft(text) or _INCOMPLETE_BULLET.search(text):
+        if text == row["example"] or bank.is_review_draft(text) or bank.has_unfilled_details(text):
             raise ConflictError("Confirm a complete bullet that describes your own work.")
         if not technical_requirements.supports(text, technical_requirements.options(skill)):
             raise ConflictError(f"Mention {skill} or a recognized equivalent in the bullet and describe what you did with it.")
@@ -480,10 +480,6 @@ _OPENER_FEEDBACK = "Lead with the contribution to a specific system or workflow 
 _DRAFT_NARRATION = re.compile(r"\b(?:(?:according to|as noted in) (?:the )?(?:saved |source )?(?:notes|records)|"
                               r"(?:in|within) (?:that|this) (?:\w+ )?workflow)\b", re.I)
 _REVIEW_HEDGE = re.compile(r"\b(?:as a possible|possibly|potentially|if applicable|where applicable)\b", re.I)
-_INCOMPLETE_BULLET = re.compile(
-    r"[\[\]{}]|<[^>]+>|\b(?:TODO|TBD|insert here|if you used|describe how|example if true|draft only if true)\b",
-    re.I,
-)
 
 
 def _draft_problems(text: str, skill: str, label: str) -> list[str]:
@@ -496,7 +492,7 @@ def _draft_problems(text: str, skill: str, label: str) -> list[str]:
         problems.append("It must not contain numbers or amounts.")
     if claims.LEADERSHIP.search(text):
         problems.append("It must not claim leadership (led, managed, mentored).")
-    if _INCOMPLETE_BULLET.search(text):
+    if bank.has_unfilled_details(text):
         problems.append("It must be a finished sentence with no placeholders.")
     if _GENERIC_OPENER.match(text):
         problems.append(_OPENER_FEEDBACK)
@@ -661,7 +657,7 @@ def _stage_generated_review(conn, llm, draft, proposal, *, rewrite=False):
 def _related_problems(text, support, profile, job, terms):
     from app import resume_writer
     problems = resume_writer._bullet_problems(text, support, profile, job, [])
-    if len(text.split()) < 8 or _INCOMPLETE_BULLET.search(text) or _names_target(text, terms):
+    if len(text.split()) < 8 or bank.has_unfilled_details(text) or _names_target(text, terms):
         problems.append("Use a finished bullet without placeholders or the target skill name.")
     return problems
 
@@ -677,7 +673,7 @@ def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, re
     for candidate in candidates:
         employer = (2 if candidate["name"] == latest else 1) if candidate["kind"] == "experience" else 0
         for record_id, text in candidate["lines"]:
-            if len(text) > 600 or _INCOMPLETE_BULLET.search(text) or _names_target(text, terms):
+            if len(text) > 600 or bank.has_unfilled_details(text) or _names_target(text, terms):
                 continue
             if strength := technical_requirements.related_strength(text, terms):
                 sources.append((employer, record_id not in reviewed, strength,
@@ -734,7 +730,7 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
     row = conn.execute("SELECT * FROM gap_suggestions WHERE id=? AND state='pending'", (suggestion_id,)).fetchone()
     if not row:
         raise NotFoundError("That technical gap is no longer on your review list.")
-    if (row["draft_text"] and not _INCOMPLETE_BULLET.search(row["draft_text"]) and not again
+    if (row["draft_text"] and not bank.has_unfilled_details(row["draft_text"]) and not again
             and (not owner or owner.casefold() == (row["draft_owner"] or "").casefold())):
         return dict(row)
     job = repository.get_job(conn, row["job_id"])

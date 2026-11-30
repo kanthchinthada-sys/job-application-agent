@@ -76,6 +76,7 @@ class BankImportOut(BaseModel):
 class StatusUpdate(BaseModel):
     status: RecordStatus
     status_note: str | None = None
+    expected_text: str | None = None
 
 
 def _profile_only(p: ProfileOut) -> Profile:
@@ -106,16 +107,25 @@ def import_bank(body: BankImport, conn: Conn):
 @router.patch("/bank/{record_id}", response_model=BankRecord, responses={404: {"description": "No such record"}})
 def set_status(record_id: str, body: StatusUpdate, conn: Conn):
     """Confirm (verified) or exclude (unverified / not_true) one record."""
-    profile = _profile_only(repository.get_profile(conn))
-    bank_records = list(profile.experience_bank)
-    for i, r in enumerate(bank_records):
-        if r.id == record_id:
-            if body.status == "verified" and bank.is_review_draft(r.text):
-                raise ConflictError("Confirm what you actually did using Add direct experience on the job's Match tab.")
-            bank_records[i] = r.model_copy(update={"status": body.status, "status_note": body.status_note})
-            repository.save_profile(conn, profile.model_copy(update={"experience_bank": bank_records}))
-            return bank_records[i]
-    raise NotFoundError(f"No experience record {record_id}.")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        profile = _profile_only(repository.get_profile(conn))
+        bank_records = list(profile.experience_bank)
+        for index, record in enumerate(bank_records):
+            if record.id != record_id:
+                continue
+            text = record.text
+            if body.expected_text is not None and body.expected_text != text:
+                raise ConflictError("This bullet changed while you were reviewing it. Reload the page and review it again.")
+            if body.status == "verified" and bank.is_review_draft(text):
+                text = text.split(":", 1)[1].strip()
+                if bank.is_placeholder(text) or bank.has_unfilled_details(text):
+                    raise ConflictError("This draft is incomplete. Finish the bullet before verifying it.")
+            bank_records[index] = record.model_copy(update={"text": text, "status": body.status,
+                                                            "status_note": body.status_note})
+            repository.save_profile(conn, profile.model_copy(update={"experience_bank": bank_records}), commit=False)
+            return bank_records[index]
+        raise NotFoundError(f"No experience record {record_id}.")
 
 
 class ExperienceLine(BaseModel):

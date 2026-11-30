@@ -166,8 +166,8 @@ export class Api {
   importBank(text: string) {
     return this.call(this.http.post<{ report: BankImportReport; records: BankRecord[] }>('/profile/bank', { text }));
   }
-  setRecordStatus(id: string, status: RecordStatus, note: string | null = null) {
-    return this.call(this.http.patch<BankRecord>(`/profile/bank/${id}`, { status, status_note: note }));
+  setRecordStatus(id: string, status: RecordStatus, note: string | null = null, expectedText?: string) {
+    return this.call(this.http.patch<BankRecord>(`/profile/bank/${id}`, { status, status_note: note, expected_text: expectedText }));
   }
   readResume(body: { filename?: string; content_base64?: string; text?: string }) {
     return this.call(this.http.post<ResumeImport>('/profile/resume', body));

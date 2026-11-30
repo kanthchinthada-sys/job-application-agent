@@ -292,6 +292,16 @@ def test_import_and_status_endpoints(client, profile_data):
     assert client.patch("/profile/bank/XX99", json={"status": "verified"}).status_code == 404
 
 
+def test_verifying_an_incomplete_review_draft_leaves_it_unverified(client, profile_data):
+    record = {"id": "REV01", "text": "If confirmed: Validated [workflow] during checkout regression testing.",
+              "owner": profile_data["experience"][0]["company"], "owner_kind": "experience", "status": "unverified"}
+    client.put("/profile", json={**profile_data, "experience_bank": [record]}).raise_for_status()
+    response = client.patch("/profile/bank/REV01", json={"status": "verified", "expected_text": record["text"]})
+    assert response.status_code == 409 and "incomplete" in response.json()["detail"]
+    saved, = client.get("/profile").raise_for_status().json()["experience_bank"]
+    assert saved["status"] == "unverified" and saved["text"] == record["text"]
+
+
 def test_ai_job_puts_llm_project_work_first_and_respects_minimums():
     p = with_bank()
     plan = selection.plan(p, AI_JOB)

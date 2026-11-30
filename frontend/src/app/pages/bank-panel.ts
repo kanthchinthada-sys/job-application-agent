@@ -66,9 +66,11 @@ AB02: Led …"></textarea>
                 <td>{{ r.text }}
                   @if (r.caveat) { <div class="muted">Context kept: {{ r.caveat }}</div> }</td>
                 <td>
-                  <select style="width:auto; max-width:100%" [attr.aria-label]="'Status of ' + r.id" [value]="r.status" (change)="setStatus(r, $any($event.target).value)">
+                  <select #recordStatus style="width:auto; max-width:100%" [attr.aria-label]="'Status of ' + r.id"
+                          [value]="r.status" [disabled]="statusEdits()[r.id]?.saving" (change)="setStatus(r, recordStatus)">
                     @for (s of statuses; track s) { <option [value]="s" [selected]="s === r.status">{{ label(s) }}</option> }
                   </select>
+                  @if (statusEdits()[r.id]?.error; as error) { <div class="small warn-text" role="alert">{{ error }}</div> }
                   @if (r.status_note) { <div class="muted" style="margin-top:4px">{{ r.status_note }}</div> }
                 </td>
               </tr>
@@ -91,6 +93,7 @@ export class BankPanel implements OnInit {
   protected readonly msg = signal<Msg | null>(null);
   protected readonly report = signal<BankImportReport | null>(null);
   protected readonly records = signal<BankRecord[]>([]);
+  protected readonly statusEdits = signal<Record<string, { saving?: boolean; error?: string }>>({});
   protected readonly filter = signal<string>('all');
   protected readonly search = signal('');
   protected readonly owner = signal('');
@@ -127,12 +130,17 @@ export class BankPanel implements OnInit {
     }
   }
 
-  async setStatus(r: BankRecord, status: RecordStatus) {
+  async setStatus(r: BankRecord, select: HTMLSelectElement) {
+    const status = select.value as RecordStatus;
+    if (status === r.status || this.statusEdits()[r.id]?.saving) return;
+    this.statusEdits.update(edits => ({ ...edits, [r.id]: { saving: true } }));
     try {
-      const saved = await this.api.setRecordStatus(r.id, status, status === 'verified' ? 'Confirmed by you.' : r.status_note);
+      const saved = await this.api.setRecordStatus(r.id, status, status === 'verified' ? 'Confirmed by you.' : r.status_note, r.text);
       this.records.update(list => list.map(x => (x.id === saved.id ? saved : x)));
+      this.statusEdits.update(edits => ({ ...edits, [r.id]: {} }));
     } catch (e) {
-      this.msg.set({ kind: 'bad', text: (e as ApiError).message });
+      select.value = this.records().find(record => record.id === r.id)?.status ?? r.status;
+      this.statusEdits.update(edits => ({ ...edits, [r.id]: { error: (e as ApiError).message } }));
     }
   }
 
