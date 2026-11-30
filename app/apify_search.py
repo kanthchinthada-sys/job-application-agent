@@ -196,7 +196,7 @@ def to_found_job(item: dict) -> job_search.FoundJob | None:
     return job_search.FoundJob(
         source=f"{ats.title()} career site (via Apify)" if ats else "Employer career site (via Apify)",
         title=title, company=company, location=location, posted=job_search._day(item.get("date_posted")),
-        url=url, credit_url=apply if apply and apply != url else "",
+        url=url, credit_url=apply if apply and apply != url else "", employer_apply_url=apply or listing,
         description=_plain(_str(item.get("description"))), remote=remote)
 
 
@@ -337,7 +337,8 @@ def _collect(row: dict, dataset_id: str, request) -> tuple[str, int]:
 
 
 def _out(row: dict, already_added=None) -> dict:
-    results = [job_search.FoundJob(**j) for j in json.loads(row["results"] or "[]")]
+    results = [job_search.FoundJob(**{**j, "employer_apply_url": j.get("employer_apply_url") or j.get("credit_url")
+                                    or j["url"]}) for j in json.loads(row["results"] or "[]")]
     if already_added is not None:
         for j in results:
             j.already_added_job_id = already_added(j.url)

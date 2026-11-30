@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { Router } from '@angular/router';
 
 import { FindJobsState } from '../find-jobs-state';
 import { button, settle, setup, text } from '../testing/setup';
@@ -7,7 +8,7 @@ import { FindJobsPage } from './find-jobs-page';
 const JOB = {
   source: 'Remotive', title: 'QA Engineer', company: 'Globex (fictional)', location: 'Worldwide', posted: '2026-11-14',
   url: 'https://example.com/jobs/2', description: 'FICTIONAL.', description_is_excerpt: false, remote: true,
-  where: 'Remote (worldwide)', title_match: 'strong', already_added_job_id: null,
+  where: 'Remote (worldwide)', title_match: 'strong', already_added_job_id: null, employer_apply_url: null,
 };
 
 describe('FindJobsPage', () => {
@@ -48,23 +49,30 @@ describe('FindJobsPage', () => {
     expect(text(fixture)).toContain('Adzuna: Off: add a free key.');
   });
 
-  it('apply opens the employer page, and the resume and letter are prepared in the background', async () => {
+  it('opens the saved application in the app and keeps the employer action separate', async () => {
     const { fixture, http } = await render();
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    const portal = 'https://jobs.ashbyhq.com/initech/job-1/application';
     button(fixture, 'Search').click();
     http.expectOne('/search').flush({ method: 'job_search_v1', query: 'QA Engineer', country: 'Canada',
-      date_from: '2026-11-08', date_to: '2026-11-14', results: [JOB], sources: [] });
+      date_from: '2026-11-08', date_to: '2026-11-14', results: [JOB, { ...JOB, company: 'Initech (fictional)',
+        url: 'https://example.com/jobs/3', employer_apply_url: portal }], sources: [] });
     await settle(fixture);
-    button(fixture, 'Apply').click();
-    expect(open).toHaveBeenCalledWith(JOB.url, '_blank', 'noopener');
-    http.expectOne('/search/apply').flush({ job_id: 3, application_id: 5, apply_url: JOB.url, new_job: true,
-                                            new_application: true, notes: [], preparation: 'queued' });
+    const links = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('a[target="_blank"]'));
+    expect(links.filter(a => a.textContent?.trim() === 'Apply in employer portal').map(a => a.getAttribute('href')))
+      .toEqual([portal]);
+    button(fixture, 'Prepare application').click();
+    expect(open).not.toHaveBeenCalled();
+    const req = http.expectOne('/search/prepare');
+    expect(req.request.body.job.url).toBe(JOB.url);
+    req.flush({ application_id: 5, employer_apply_url: null });
     await settle(fixture);
-    http.expectOne('/applications/5/prepare').flush({ application_id: 5, state: 'done', step: null, message: '',
-      done_steps: ['resume', 'cover_letter'], started_at: null, finished_at: null });
-    await settle(fixture);
-    expect(text(fixture)).toContain('Ready: resume and cover letter prepared.');
+    expect(navigate).toHaveBeenCalledWith(['/applications', 5]);
+    http.expectNone('/applications/5/prepare');
+    expect(text(fixture)).toContain('Open application');
     open.mockRestore();
+    navigate.mockRestore();
   });
 
   it('keeps your search when you leave the tab and come back', async () => {

@@ -56,6 +56,9 @@ const UNKNOWN_COMPANY = 'Unknown company';
             } @else {
               <button class="primary" type="button" (click)="prepareExisting(d.job)">Prepare application</button>
             }
+            @if (d.job.employer_apply_url; as portal) {
+              <a class="button secondary" [href]="portal" target="_blank" rel="noopener">Apply in employer portal</a>
+            }
             <button class="secondary" type="button" (click)="add(true)">It's a different posting: add it anyway</button>
           </div>
         </div>
@@ -104,6 +107,9 @@ const UNKNOWN_COMPANY = 'Unknown company';
         <div class="actions">
           <button class="primary" type="button" [disabled]="preparing()" (click)="prepare(a.job)">
             {{ preparing() ? 'Opening…' : 'Prepare application' }}</button>
+          @if (a.job.employer_apply_url; as portal) {
+            <a class="button secondary" [href]="portal" target="_blank" rel="noopener">Apply in employer portal</a>
+          }
           <button class="secondary" type="button" (click)="saveChanges(a.job)">Save changes</button>
           <button class="secondary" type="button" (click)="reset()">Add another job</button>
         </div>

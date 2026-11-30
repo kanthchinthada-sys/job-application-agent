@@ -34,13 +34,18 @@ import { Msg } from '../ui';
                     @for (d of a.documents_ready ?? []; track d) { <span class="badge ok">{{ d === 'resume' ? 'Resume' : 'Letter' }} ready</span> }
                   } @else { <span class="muted small">Not started</span> }
                 </td>
-                <td style="white-space:nowrap">
+                <td>
+                  <div class="actions">
                   @if (appsByJob()[j.id]; as a) {
                     <button class="secondary tight" type="button" (click)="openApp(a.id)">Open application</button>
                   } @else {
                     <button class="secondary tight" type="button" [disabled]="starting() === j.id" (click)="track(j.id)">Prepare application</button>
                   }
-                  <button class="link-btn small" type="button" style="margin-left:8px" (click)="openMatch(j.id)">Skill match</button>
+                  @if (j.employer_apply_url; as portal) {
+                    <a class="button secondary tight" [href]="portal" target="_blank" rel="noopener">Apply in employer portal</a>
+                  }
+                  <button class="link-btn small" type="button" (click)="openMatch(j.id)">Skill match</button>
+                  </div>
                 </td>
               </tr>
             }

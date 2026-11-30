@@ -193,6 +193,21 @@ def test_jobicy_long_titles_skip_its_keyword_search_but_still_find_jobs():
     assert len(calls) == 2 and len(found) == len({j.url for j in found})              # no duplicates across the two
 
 
+def test_prepare_from_search_saves_workspace_and_direct_portal_without_generation(search_client):
+    portal = "https://jobs.ashbyhq.com/fictional/qa-role/application"
+    found = {"url": "https://www.adzuna.ca/details/123", "employer_apply_url": portal, "source": "Adzuna",
+             "title": "QA Engineer", "company": "Example Corp (fictional)", "location": "Toronto, Canada",
+             "description": "Required skills: Python, Playwright. " * 30, "posted": D(0)}
+    prepared = search_client.post("/search/prepare", json={"job": found}).raise_for_status().json()
+    application = prepared["application_id"]
+    assert prepared["employer_apply_url"] == portal
+    assert prepared["preparation"] == "idle"
+    assert search_client.get(f"/applications/{application}/prepare").json()["state"] == "idle"
+    assert search_client.get(f"/applications/{application}/documents").json() == []
+    assert search_client.get(f"/jobs/{prepared['job_id']}").json()["employer_apply_url"] == portal
+    assert search_client.post("/search/prepare", json={"job": found}).json()["application_id"] == application
+
+
 class SchemaLLM:
     """Answers by the JSON schema asked for, like a well-behaved model."""
     model = "fake"

@@ -1,13 +1,13 @@
 import { afterNextRender, Component, computed, inject, Injector, OnDestroy, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 
 import { Api, ApiError } from '../api';
 import { daysAgo, FindJobsState, today } from '../find-jobs-state';
 import { ApifyRun, CountryOption, FoundJob, SearchPreset } from '../models';
 import { Msg, MsgBox } from '../ui';
 
-/** Find jobs: three filters (title, country, date range) across free job sources; Apply prepares everything. */
+/** Find jobs by title, country, and date across sources. */
 @Component({
   selector: 'app-find-jobs-page',
   imports: [FormsModule, MsgBox, RouterLink],
@@ -145,25 +145,27 @@ import { Msg, MsgBox } from '../ui';
                     @if (j.credit_url) { via <a [href]="j.credit_url" target="_blank" rel="noopener">{{ j.source }}</a> }
                     @else { {{ j.source }} }</td>
                   <td>
-                    @if (state.rows()[j.url]; as s) {
-                      <div class="small" [class.good]="s.kind === 'ok'" [class.warn-text]="s.kind === 'bad'">{{ s.step }}</div>
-                      @if (s.applicationId) {
-                        <a class="small" [routerLink]="['/applications', s.applicationId]">Open application</a>
+                    @let row = state.rows()[j.url];
+                    <div class="actions">
+                      @if (row?.applicationId; as id) {
+                        <a class="button secondary tight" [routerLink]="['/applications', id]">Open application</a>
+                      } @else {
+                        <button class="secondary tight" type="button" [disabled]="row?.kind === 'info'" (click)="prepare(j)">
+                          {{ row?.kind === 'info' ? 'Opening…' : 'Prepare application' }}
+                        </button>
                       }
-                      @if (s.applyUrl) {
-                        · <a class="small" [href]="s.applyUrl" target="_blank" rel="noopener">Employer's apply page</a>
+                      @if (row?.employerApplyUrl || j.employer_apply_url; as portal) {
+                        <a class="button secondary tight" [href]="portal" target="_blank" rel="noopener">Apply in employer portal</a>
                       }
-                    } @else {
-                      <button class="secondary tight" type="button" (click)="apply(j)">{{ j.already_added_job_id ? 'Apply (saved)' : 'Apply' }}</button>
+                    </div>
+                    @if (row?.kind === 'bad') {
+                      <div class="small warn-text" role="alert">{{ row!.step }}</div>
                     }
                   </td>
                 </tr>
               } @empty { <tr><td colspan="5">No newly found jobs in this saved search run.</td></tr> }
             </tbody>
           </table>
-          <p class="small muted">Apply opens the employer's page in a new tab and prepares your tailored resume and cover
-            letter in the background (you can keep browsing; open Materials to see them). You submit the application
-            yourself; nothing is sent for you.</p>
         } @else {
           <div class="empty" data-testid="no-results">No jobs matched. Try a shorter title, a longer date range, or another country.</div>
         }
@@ -173,6 +175,7 @@ import { Msg, MsgBox } from '../ui';
 })
 export class FindJobsPage implements OnInit, OnDestroy {
   private api = inject(Api);
+  private router = inject(Router);
   private injector = inject(Injector);
   private lastScroll: number | null = null;
   /** Filters, results and Apply progress live in a shared service, so they survive leaving this tab. */
@@ -219,6 +222,9 @@ export class FindJobsPage implements OnInit, OnDestroy {
     for (const j of this.apifyJobs()) {
       const old = out.get(key(j));
       if (!old || aggregator(old)) out.set(key(j), j);
+      else if (!old.employer_apply_url && j.employer_apply_url) {
+        out.set(key(j), { ...old, employer_apply_url: j.employer_apply_url });
+      }
     }
     return [...out.values()].sort((a, b) => (b.posted ?? '').localeCompare(a.posted ?? ''));
   });
@@ -376,8 +382,8 @@ export class FindJobsPage implements OnInit, OnDestroy {
     return `${run.status.toLowerCase()}: ${run.message || 'no results'}`;
   }
 
-  apply(j: FoundJob) {
-    window.open(j.url, '_blank', 'noopener');          // must happen right in the click, or the browser blocks it
-    this.state.apply(j);
+  async prepare(j: FoundJob) {
+    const id = await this.state.prepare(j);
+    if (id !== null) await this.router.navigate(['/applications', id]);
   }
 }

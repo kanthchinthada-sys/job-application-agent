@@ -4,7 +4,7 @@ import { firstValueFrom, Observable } from 'rxjs';
 
 import {
   AIMatchReport, AiSettings, AiStatus, Application, BankImportReport, BankRecord, RecordStatus, BoardSearch, Doc, ExtractedSkills, Handoff, Health, ImportedJob, Job, MatchReport,
-  NewJob, QuickAdd, ResumeImport, CountryOption, SearchResult, FoundJob, ApplyResult, ApifyRun, ApifySettings, Preparation, Me, Requirements,
+  NewJob, QuickAdd, ResumeImport, CountryOption, SearchResult, FoundJob, PrepareFoundResult, ApifyRun, ApifySettings, Preparation, Me, Requirements,
   Activity, IntakeStatus, GapSuggestion, VerifiedGapEvidence, SearchFilters, SearchPreset, InterviewPrep, SectionEdit, SectionReview, BenchmarkResult,
   TechnicalCoverage, EvidencePreview, ResumePdfCheck, AutoApplySetup, AutoApplyRun, AutoApplyApproval, AutoApplyScreening } from './models';
 
@@ -85,7 +85,7 @@ export class Api {
       result: SearchResult; applications: Record<string, number>;
     } | null>('/search/latest'));
   }
-  applyFound(job: FoundJob) { return this.call(this.http.post<ApplyResult>('/search/apply', { job })); }
+  prepareFound(job: FoundJob) { return this.call(this.http.post<PrepareFoundResult>('/search/prepare', { job })); }
   /** Apify: whether it is set up (the token never comes to the browser), its limits, and your latest run. */
   apifyStatus() { return this.call(this.http.get<{ settings: ApifySettings; latest: ApifyRun | null }>('/search/apify')); }
   apifyStart(body: { title: string; country: string; date_from: string; date_to: string }) {

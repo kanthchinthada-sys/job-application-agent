@@ -67,8 +67,8 @@ the signed-in account's own workspace, so each account sees only its searches.
 3. When the run has finished, its dataset is read once, mapped to Find jobs results, filtered by your title,
    country and dates, and de-duplicated against the results already on screen (same title and company: the
    employer's own link wins over an aggregator's).
-4. **Save job** works as for any result: the job opens in the application workspace and its resume and cover
-   letter are prepared with the same workflow.
+4. **Prepare application** opens the workspace where you can generate documents. **Apply in employer portal**
+   opens the direct listing or form in a separate tab.
 
 One paid run at a time per account: pressing the button again (a double-click, a second tab, or a retry after a
 slow answer) shows the run already in progress instead of starting another.

@@ -12,6 +12,7 @@ import json
 import sqlite3
 from datetime import UTC, datetime
 
+from app.importers import employer_portal_url
 from app.errors import ConflictError, NotFoundError
 from app.schemas import (
     DocumentOut,
@@ -60,6 +61,11 @@ def get_profile(conn: sqlite3.Connection) -> ProfileOut:
 # Jobs
 # ---------------------------------------------------------------------------
 
+_JOBS_WITH_PORTAL = """SELECT jobs.*, p.url AS portal_override FROM jobs
+                       LEFT JOIN applications a ON a.job_id = jobs.id
+                       LEFT JOIN application_portal_links p ON p.application_id = a.id"""
+
+
 def _row_to_job(row: sqlite3.Row) -> JobOut:
     return JobOut(
         id=row["id"],
@@ -67,6 +73,8 @@ def _row_to_job(row: sqlite3.Row) -> JobOut:
         company=row["company"],
         location=row["location"],
         source_url=row["source_url"],
+        employer_apply_url=employer_portal_url(row["portal_override"], verified=True)
+        or employer_portal_url(row["employer_apply_url"], verified=True) or employer_portal_url(row["source_url"]),
         description=row["description"],
         required_skills=json.loads(row["required_skills"]),
         preferred_skills=json.loads(row["preferred_skills"]),
@@ -96,14 +104,15 @@ def create_job(conn: sqlite3.Connection, job: JobCreate) -> JobOut:
                 existing_id=same["id"],
             )
     cur = conn.execute(
-        """INSERT INTO jobs (title, company, location, source_url, description,
+        """INSERT INTO jobs (title, company, location, source_url, employer_apply_url, description,
                              required_skills, preferred_skills, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             job.title,
             job.company,
             job.location,
             source_url,
+            employer_portal_url(str(job.employer_apply_url), verified=True) if job.employer_apply_url else None,
             job.description,
             json.dumps(job.required_skills),
             json.dumps(job.preferred_skills),
@@ -118,7 +127,7 @@ def create_job(conn: sqlite3.Connection, job: JobCreate) -> JobOut:
 
 
 def get_job(conn: sqlite3.Connection, job_id: int) -> JobOut:
-    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    row = conn.execute(_JOBS_WITH_PORTAL + " WHERE jobs.id = ?", (job_id,)).fetchone()
     if row is None:
         raise NotFoundError(f"Job {job_id} not found.")
     out = _row_to_job(row)
@@ -147,7 +156,7 @@ def update_job(conn: sqlite3.Connection, job_id: int, changes: dict) -> JobOut:
 
 
 def list_jobs(conn: sqlite3.Connection) -> list[JobOut]:
-    rows = conn.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+    rows = conn.execute(_JOBS_WITH_PORTAL + " ORDER BY jobs.id").fetchall()
     return [_row_to_job(r) for r in rows]
 
 

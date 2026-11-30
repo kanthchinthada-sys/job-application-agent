@@ -23,7 +23,7 @@ Sources that ask for credit (Himalayas, RemoteOK, The Muse) get a visible "via .
 
 Every source is asked separately; one failing never stops the others, and the result says which sources
 answered. Results are filtered by YOUR three filters (title, country, date range), de-duplicated across sources
-(same title and company), and sorted newest first. Nothing is saved until you press Apply.
+(same title and company), and sorted newest first. Prepare application saves a result to your workspace.
 """
 
 import json
@@ -37,7 +37,7 @@ from urllib.parse import quote, quote_plus
 
 import httpx
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
 
 from app import importers
 from app.preferences import CANADA_PLACES, check_title
@@ -147,6 +147,7 @@ class FoundJob(BaseModel):
     remote: bool = False
     where: str = ""                  # why it counts for your country: "Toronto, ON" or "Remote (worldwide)"
     credit_url: str = ""             # the posting on the source site (some sources require this link)
+    employer_apply_url: str | None = None
     title_match: str = "strong"      # strong | partial
     already_added_job_id: int | None = None
     new_since_last_run: bool = False
@@ -159,6 +160,12 @@ class FoundJob(BaseModel):
     @classmethod
     def _clean(cls, v: str) -> str:
         return clean_title(v)
+
+    @model_validator(mode="after")
+    def _employer_portal(self):
+        self.employer_apply_url = (importers.employer_portal_url(self.employer_apply_url, verified=True)
+                                   or importers.employer_portal_url(self.url))
+        return self
 
 
 class SourceStatus(BaseModel):
@@ -448,6 +455,7 @@ def src_boards(fetch: Fetcher, query: str, country: Country, boards: list[str]) 
         for p in importers.list_board(link, fetch):
             out.append(FoundJob(source=f"{p.company} careers", title=p.title, company=p.company,
                                 location=p.location or "", posted=p.posted, url=p.source_url,
+                                employer_apply_url=p.source_url,
                                 remote="remote" in (p.location or "").lower()))
     return out
 
@@ -576,12 +584,16 @@ def src_jsearch(request: Requester, query: str, country: Country, days: int) -> 
             loc = f"{loc}, {country.name}"
         remote = bool(j.get("job_is_remote"))
         publisher = str(j.get("job_publisher") or "").strip()
+        url = _jsearch_link(j)
+        direct = (j.get("job_apply_link") == url and j.get("job_apply_is_direct")) or any(
+            o.get("apply_link") == url and o.get("is_direct")
+            for o in j.get("apply_options") or [] if isinstance(o, dict))
         out.append(FoundJob(source=f"{publisher} (via JSearch)" if publisher else "JSearch",
                             title=str(j.get("job_title") or "").strip(),
                             company=str(j.get("employer_name") or "").strip(),
                             location=loc + (" (Remote)" if remote and "remote" not in loc.lower() else ""),
                             posted=_day(j.get("job_posted_at_datetime_utc") or j.get("job_posted_at_timestamp")),
-                            url=_jsearch_link(j), description=_text(j.get("job_description")),
+                            url=url, employer_apply_url=url if direct else None, description=_text(j.get("job_description")),
                             remote=remote))
     return out
 
@@ -746,7 +758,10 @@ def filter_jobs(found: dict[str, list[FoundJob]], query: str, country: Country, 
                 aggregators = ("Adzuna", "Jooble")
                 if (old.description_is_excerpt and not j.description_is_excerpt) or (
                         old.source in aggregators and j.source not in aggregators):
+                    j.employer_apply_url = j.employer_apply_url or old.employer_apply_url
                     kept[key] = j
+                else:
+                    old.employer_apply_url = old.employer_apply_url or j.employer_apply_url
                 continue
             kept[key] = j
             n_kept += 1

@@ -19,7 +19,7 @@ import re
 from collections.abc import Callable
 from html import unescape
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 import httpx
 from pydantic import BaseModel
@@ -31,6 +31,45 @@ Fetcher = Callable[[str], object]   # url -> parsed JSON
 
 class ImportError_(ConflictError):
     """The link is not supported or the board answered unexpectedly -> HTTP 409."""
+
+
+_JOB_AGGREGATOR = re.compile(
+    r"(?:^|\.)(?:linkedin|indeed|glassdoor|adzuna|jooble|jobleads|ziprecruiter|jobbank|"
+    r"simplyhired|jobrapido|remotive|remoteok|jobicy|arbeitnow|himalayas|themuse|learn4good|google)\."
+)
+_MANUAL_EMPLOYER_POSTING = (
+    (r"apply\.workable\.com", r"/[^/]+/j/[^/]+(?:/apply)?"),
+    (r"[^.]+\.bamboohr\.com", r"/careers/\d+(?:/apply)?"),
+    (r"[^.]+\.catsone\.com", r"/careers/[^/]+/jobs/[^/]+"),
+    (r"jobs\.smartrecruiters\.com", r"/[^/]+/\d+[^/]*"),
+    (r"(?:careers|jobs|recruiting)\.[^.]+(?:\.[^.]+)+", r"/(?:[^/]+/)*(?:job|jobs|posting|postings)/[^/]+(?:/[^/]+)*"),
+)
+
+
+def employer_portal_url(url: str | None, *, verified: bool = False) -> str | None:
+    """A direct employer posting or form, including portals that require applying manually."""
+    from app import career_browser
+
+    if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return None
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    host = parsed.hostname or ""
+    path = parsed.path.rstrip("/")
+    if parsed.scheme != "https" or parsed.netloc.lower() != host or not path or _JOB_AGGREGATOR.search(host):
+        return None
+    if verified or career_browser.manual_portal_for(url):
+        return url
+    try:
+        career_browser.target_for(url)
+    except ConflictError:
+        if any(re.fullmatch(domain, host) and re.fullmatch(posting, path)
+               for domain, posting in _MANUAL_EMPLOYER_POSTING):
+            return url
+        return None
+    return url
 
 
 def http_fetch(url: str) -> object:

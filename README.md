@@ -131,9 +131,9 @@ works (rules instead of AI for reading postings; your own wording for resumes an
 2. **Find jobs**: enter a job title, pick a country and a date range. The app searches free job sources and
    shows matching postings, newest first. Returning to Find jobs restores the tab's filters and results.
    A new tab can recover the workspace's last completed free search without calling the job sources again.
-3. **Apply** on a result: the employer's page opens in a new tab, and the app saves the job and prepares your
-   tailored resume and cover letter. Review them under **Applications → Materials**, print the resume to PDF,
-   and apply on the employer's page yourself.
+3. **Prepare application** saves the result and opens the workspace. Use **Documents** to generate a résumé
+   and cover letter, and **Job & skill match** to review the posting against your experience.
+   **Apply in employer portal** opens a separate tab when a direct link is available.
 4. Found a job somewhere else? **Add job**: paste its link and description. Title, company, location and
    skills are read from the posting.
 
@@ -566,6 +566,7 @@ Requests flow **router → repository → SQLite**, and the match endpoint addit
 | POST | `/search` | Find jobs by title, country and date range and save the results in the workspace |
 | GET | `/search/latest` | Restore the last completed free search and links to its saved applications |
 | POST | `/search/apply` | Save a found job and start its application (never submits) |
+| POST | `/search/prepare` | Save a found job and open its workspace without generating documents |
 | POST / GET | `/jobs` | Add a job / list jobs |
 | GET | `/jobs/{id}` | One job |
 | GET | `/jobs/{id}/match` | Keyword skill comparison against the profile |

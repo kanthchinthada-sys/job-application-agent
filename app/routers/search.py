@@ -62,6 +62,7 @@ class ApplyOut(BaseModel):
     application_id: int
     preparation: str = "idle"        # queued / running / done: the resume and cover letter are made in the background
     apply_url: str
+    employer_apply_url: str | None = None
     new_job: bool
     new_application: bool
     notes: list[str]
@@ -100,6 +101,9 @@ def latest_search(conn: Conn):
         ).fetchone()
         if saved:
             job.already_added_job_id = saved["id"]
+            direct = repository.get_job(conn, saved["id"]).employer_apply_url
+            if direct:
+                job.employer_apply_url = str(direct)
             if saved["application_id"]:
                 applications[job.url] = saved["application_id"]
     return SavedSearch(filters=SearchRequest.model_validate_json(row["filters"]), result=result,
@@ -291,12 +295,20 @@ def apify_progress(run_id: int, request: Request, conn: Conn):
 
 @router.post("/apply", response_model=ApplyOut)
 def apply(body: ApplyRequest, request: Request, conn: Conn):
-    """Save a found job and start its application, ready for the resume and cover letter.
+    """Save a found job and queue both documents for API callers of the original workflow."""
+    return _save_application(body.job, request, conn, generate=True)
 
-    Nothing is submitted: you apply on the employer's page yourself."""
-    found = body.job
+
+@router.post("/prepare", response_model=ApplyOut)
+def prepare(body: ApplyRequest, request: Request, conn: Conn):
+    """Open a workspace for a search result. Generation starts from Documents."""
+    return _save_application(body.job, request, conn)
+
+
+def _save_application(found: job_search.FoundJob, request: Request, conn: sqlite3.Connection, *, generate=False):
     notes: list[str] = []
     url = found.url
+    employer_url = found.employer_apply_url
     new_job = False
     row = conn.execute("SELECT id FROM jobs WHERE source_url = ?", (url,)).fetchone()
     if row:
@@ -310,6 +322,7 @@ def apply(body: ApplyRequest, request: Request, conn: Conn):
                 board = importers.fetch_job(link, request.app.state.fetch)
                 description, location = board.description or description, board.location or location
                 url = board.source_url or url
+                employer_url = employer_url or importers.employer_portal_url(url, verified=True)
         except (ConflictError, NotFoundError):
             pass
         if len(description) < 800 or found.description_is_excerpt:
@@ -322,11 +335,13 @@ def apply(body: ApplyRequest, request: Request, conn: Conn):
         if len(description) < 800 or found.description_is_excerpt:
             # ... or look for the same job on the company's own careers board
             full = importers.find_on_company_board(company, title, request.app.state.fetch, location=location or "")
-            if full is not None and len(full.description) > len(description):
-                description, url = full.description, full.source_url or url
-                location = full.location or location
-                found = found.model_copy(update={"description_is_excerpt": False})
-                notes.append(f"Full posting found on {company}'s careers page; Apply there: {url}")
+            if full is not None:
+                url = full.source_url or url
+                employer_url = importers.employer_portal_url(full.source_url, verified=True) or employer_url
+                if len(full.description) > len(description):
+                    description, location = full.description, full.location or location
+                    found = found.model_copy(update={"description_is_excerpt": False})
+                    notes.append(f"Full posting found on {company}'s careers page.")
         if len(description) < 800 or found.description_is_excerpt:
             notes.append("Only a short excerpt of the description was available: paste the full description in "
                          "Materials for a resume tailored to the real requirements.")
@@ -339,7 +354,8 @@ def apply(body: ApplyRequest, request: Request, conn: Conn):
         try:
             job = repository.create_job(conn, JobCreate(
                 title=title, company=company, location=location or None, source_url=url, description=description,
-                required_skills=info.required_skills, preferred_skills=info.preferred_skills))
+                employer_apply_url=employer_url, required_skills=info.required_skills,
+                preferred_skills=info.preferred_skills))
             job_id, new_job = job.id, True
         except ConflictError as exc:                          # the same title + company is already saved
             if exc.existing_id is None:
@@ -353,13 +369,16 @@ def apply(body: ApplyRequest, request: Request, conn: Conn):
         if exc.existing_id is None:
             raise
         app_id, new_app = exc.existing_id, False
-    # the resume and cover letter are made in the background, unless this application already has both
-    kinds = {r["kind"] for r in conn.execute("SELECT DISTINCT kind FROM documents WHERE application_id = ?",
-                                             (app_id,)).fetchall()}
-    if {"resume", "cover_letter"} <= kinds:
-        prep = "done"
-    else:
-        from app.dependencies import preparer
-        prep = preparer(request).start(app_id).state
+    prep = "idle"
+    if generate:
+        kinds = {r["kind"] for r in conn.execute("SELECT DISTINCT kind FROM documents WHERE application_id = ?",
+                                                 (app_id,)).fetchall()}
+        if {"resume", "cover_letter"} <= kinds:
+            prep = "done"
+        else:
+            from app.dependencies import preparer
+            prep = preparer(request).start(app_id).state
+    saved_portal = repository.get_job(conn, job_id).employer_apply_url
     return ApplyOut(job_id=job_id, application_id=app_id, apply_url=url, new_job=new_job,
+                    employer_apply_url=str(saved_portal) if saved_portal else employer_url,
                     new_application=new_app, notes=notes, preparation=prep)

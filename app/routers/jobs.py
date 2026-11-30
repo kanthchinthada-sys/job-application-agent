@@ -100,6 +100,7 @@ def quick_add(body: JobQuickAdd, request: Request, conn: Conn):
     from pydantic import ValidationError
     try:
         new = JobCreate(title=info.title, company=info.company, location=info.location, source_url=url,
+                        employer_apply_url=importers.employer_portal_url(url, verified=board is not None),
                         description=description, required_skills=info.required_skills,
                         preferred_skills=info.preferred_skills, allow_duplicate=body.allow_duplicate)
     except ValidationError as exc:

@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     company          TEXT NOT NULL,
     location         TEXT,
     source_url       TEXT UNIQUE,          -- same posting cannot be added twice
+    employer_apply_url TEXT,
     description      TEXT NOT NULL,
     required_skills  TEXT NOT NULL,        -- JSON list of strings
     preferred_skills TEXT NOT NULL,        -- JSON list of strings
@@ -177,8 +178,11 @@ def init_db(db_path: Path) -> None:
     conn = connect(db_path)
     try:
         conn.executescript(SCHEMA)
-        if "technical_skills_override" not in {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+        if "technical_skills_override" not in columns:
             conn.execute("ALTER TABLE jobs ADD COLUMN technical_skills_override INTEGER NOT NULL DEFAULT 0")
+        if "employer_apply_url" not in columns:
+            conn.execute("ALTER TABLE jobs ADD COLUMN employer_apply_url TEXT")
         conn.commit()
     finally:
         conn.close()

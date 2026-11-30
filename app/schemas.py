@@ -205,6 +205,7 @@ class JobCreate(StrictModel):
     source_url: HttpUrl | None = Field(
         default=None, description="Link to the posting. Used to detect the same job being added twice."
     )
+    employer_apply_url: HttpUrl | None = Field(default=None, exclude_if=lambda url: url is None)
     description: LongText
     required_skills: Annotated[SkillList, Field(min_length=1)] = Field(
         description="Entered manually in Milestone 1. Automatic extraction arrives in Milestone 2."

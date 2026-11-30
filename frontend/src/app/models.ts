@@ -7,6 +7,7 @@ export interface Job {
   company: string;
   location: string | null;
   source_url: string | null;
+  employer_apply_url?: string | null;
   description: string;
   required_skills: string[];
   preferred_skills: string[];
@@ -180,7 +181,7 @@ export interface CountryOption { code: string; name: string; adzuna: boolean; }
 export interface FoundJob {
   source: string; title: string; company: string; location: string; posted: string | null; url: string;
   description: string; description_is_excerpt: boolean; remote: boolean; where: string; title_match: string;
-  already_added_job_id: number | null; credit_url?: string;
+  already_added_job_id: number | null; credit_url?: string; employer_apply_url?: string | null;
   new_since_last_run?: boolean; technical_matches?: string[]; technical_gaps?: string[]; salary_text?: string | null; workplace?: string | null;
 }
 export interface ElsewhereLink { name: string; url: string; note: string; }
@@ -201,8 +202,8 @@ export interface ApifyRun {
   timeout_secs: number; started_at: string; finished_at: string | null; active: boolean; results: FoundJob[];
   reused?: string;
 }
-export interface ApplyResult {
-  job_id: number; application_id: number; preparation: string; apply_url: string; new_job: boolean; new_application: boolean; notes: string[];
+export interface PrepareFoundResult {
+  application_id: number; employer_apply_url: string | null;
 }
 export interface Preparation {
   application_id: number; state: 'idle' | 'queued' | 'running' | 'done' | 'failed' | 'interrupted'; step: string | null;
