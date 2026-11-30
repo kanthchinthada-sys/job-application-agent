@@ -184,6 +184,7 @@ class SearchResult(BaseModel):
     results: list[FoundJob]
     sources: list[SourceStatus]
     elsewhere: list[ElsewhereLink] = []      # the same search on sites the app can't read: opens in your browser
+    related_titles: list[str] = []
 
 
 Fetcher = Callable[[str], object]
@@ -270,9 +271,82 @@ def where_for(location: str, country: Country, remote: bool = False) -> str | No
     return None
 
 
+_SOFTWARE_QA_TITLES = {
+    "qa", "qa engineer", "software qa engineer", "software quality engineer", "quality assurance",
+    "quality assurance engineer", "software quality assurance engineer", "sdet", "software engineer in test",
+    "software development engineer in test", "software test engineer", "qa analyst", "quality assurance analyst",
+    "software tester", "qa tester", "software qa", "qa automation", "qa automation engineer",
+    "test automation engineer", "automation test engineer", "software test automation engineer",
+}
+_QA_ALTERNATIVES = ("QA Engineer", "Quality Assurance Engineer", "SDET", "Test Automation Engineer",
+                    "Software Test Engineer")
+_AUTOMATION_ALTERNATIVES = ("QA Automation Engineer", "Test Automation Engineer", "Automation Test Engineer",
+                            "SDET", "Software Test Automation Engineer")
+_QA_LEVELS = {"sr": "Senior", "snr": "Senior", "senior": "Senior", "jr": "Junior", "junior": "Junior",
+              "staff": "Staff", "principal": "Principal", "lead": "Lead"}
+_SOFTWARE_QA = re.compile(
+    r"\b(?:sdet|(?:software )?(?:development )?engineer in test|"
+    r"(?:software|automation) test(?:ing)?(?: automation)? (?:engineer|developer|analyst|specialist)|"
+    r"(?:test automation|automated testing) (?:engineer|developer|analyst|specialist)|"
+    r"software (?:testers?|quality engineers?|quality analysts?)|"
+    r"(?:qa|quality assurance) (?:software |test |automation )*(?:engineers?|analysts?|testers?|developers?|specialists?))\b"
+)
+_OTHER_QUALITY = re.compile(r"\b(?:electrical|mechanical|manufacturing|construction|civil|welding|food safety|"
+                            r"quality control|qa qc|quality inspector|quality auditor|quality technician)\b")
+_SOFTWARE_TEST_CONTEXT = re.compile(r"\b(?:software|sdet|engineer in test|test automation|api testing)\b")
+_AUTOMATION_TITLE = re.compile(r"\b(?:automation|automated|sdet|engineer in test)\b")
+_ENTRY_TITLE = re.compile(r"\b(?:jr|junior|intern|internship|co op|student|entry level)\b")
+
+
+def _title_words(title: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", title.casefold()))
+
+
+def _qa_query(query: str) -> tuple[str, str] | None:
+    title = _title_words(query)
+    first, _, rest = title.partition(" ")
+    level = _QA_LEVELS.get(first, "")
+    if level:
+        title = rest
+    return (level, title) if title in _SOFTWARE_QA_TITLES else None
+
+
+def title_queries(query: str) -> list[str]:
+    """Search equivalent named software QA roles while preserving an explicitly requested level."""
+    qa = _qa_query(query)
+    if not qa:
+        return [query]
+    level, title = qa
+    alternatives = _AUTOMATION_ALTERNATIVES if "automation" in title else _QA_ALTERNATIVES
+    queries = [query]
+    original = _title_words(f"{level} {title}")
+    for role in alternatives:
+        alternate = f"{level} {role}".strip()
+        if _title_words(alternate) != original:
+            queries.append(alternate)
+    return queries[:5]
+
+
 def _title_ok(title: str, query: str) -> str | None:
     level, _ = check_title(title, [query])
-    return None if level == "none" else level
+    qa = _qa_query(query)
+    if not qa:
+        return None if level == "none" else level
+    requested_level, role = qa
+    words = _title_words(title)
+    if _OTHER_QUALITY.search(words) and not _SOFTWARE_TEST_CONTEXT.search(words):
+        return None
+    if requested_level in {"Senior", "Staff", "Principal", "Lead"} and _ENTRY_TITLE.search(words):
+        return None
+    first, _, rest = words.partition(" ")
+    bare_role = rest if first in _QA_LEVELS else words
+    if not (_SOFTWARE_QA.search(words) or bare_role in {"qa", "software qa", "quality assurance", "qa automation"}):
+        return None
+    if level != "none":
+        return level
+    if "automation" in role and not _AUTOMATION_TITLE.search(words):
+        return None
+    return "partial"
 
 
 # ---------------------------------------------------------------------------
@@ -335,22 +409,35 @@ def src_arbeitnow(fetch: Fetcher, query: str, country: Country) -> list[FoundJob
 def src_adzuna(fetch: Fetcher, query: str, country: Country, days: int) -> list[FoundJob]:
     app_id, app_key = os.environ.get("ADZUNA_APP_ID"), os.environ.get("ADZUNA_APP_KEY")
     out = []
-    for page in (1, 2, 3):
-        url = (f"https://api.adzuna.com/v1/api/jobs/{country.adzuna}/search/{page}?app_id={quote_plus(app_id or '')}"
-               f"&app_key={quote_plus(app_key or '')}&results_per_page=50&what={quote_plus(query)}"
-               f"&max_days_old={max(1, days)}&sort_by=date&content-type=application/json")
-        data = fetch(url)
-        rows = data.get("results", []) if isinstance(data, dict) else []
-        for j in rows:
-            loc = (j.get("location") or {}).get("display_name") or country.name
-            if country.name.lower() not in loc.lower():
-                loc = f"{loc}, {country.name}"           # Adzuna searches one country: say so
-            out.append(FoundJob(source="Adzuna", title=_text(j.get("title")),
-                                company=str((j.get("company") or {}).get("display_name") or "Unknown company"),
-                                location=loc, posted=_day(j.get("created")), url=str(j.get("redirect_url", "")),
-                                description=_text(j.get("description")), description_is_excerpt=True))
-        if len(rows) < 50:
-            break
+    seen = set()
+    queries = [("what", query, 3), *(("title_only", title, 1) for title in title_queries(query)[1:])]
+    for field, title, pages in queries:
+        for page in range(1, pages + 1):
+            url = (f"https://api.adzuna.com/v1/api/jobs/{country.adzuna}/search/{page}?app_id={quote_plus(app_id or '')}"
+                   f"&app_key={quote_plus(app_key or '')}&results_per_page=50&{field}={quote_plus(title)}"
+                   f"&max_days_old={max(1, days)}&sort_by=date&content-type=application/json")
+            try:
+                data = fetch(url)
+            except Exception:
+                if out:
+                    return out                       # a later page or alternate query may hit a provider limit
+                raise
+            rows = data.get("results", []) if isinstance(data, dict) else []
+            for j in rows:
+                location = (j.get("location") or {}).get("display_name") or country.name
+                if country.name.lower() not in location.lower():
+                    location = f"{location}, {country.name}"
+                link = str(j.get("redirect_url") or "")
+                identity = j.get("id") or link
+                if not link or identity in seen:
+                    continue
+                seen.add(identity)
+                out.append(FoundJob(source="Adzuna", title=_text(j.get("title")),
+                                    company=str((j.get("company") or {}).get("display_name") or "Unknown company"),
+                                    location=location, posted=_day(j.get("created")), url=link,
+                                    description=_text(j.get("description")), description_is_excerpt=True))
+            if len(rows) < 50:
+                break
     return out
 
 
@@ -621,6 +708,7 @@ def search(query: str, country_code: str, date_from: date, date_to: date, fetch:
     statuses.sort(key=lambda s: (not s.ok, order.get(s.name, 99)))
     return SearchResult(query=query, country=country.name, date_from=start, date_to=end,
                         results=results[:MAX_RESULTS], sources=statuses,
+                        related_titles=title_queries(query)[1:],
                         elsewhere=elsewhere_links(query, country, (date_to - date_from).days + 1))
 
 

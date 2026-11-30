@@ -67,6 +67,17 @@ import { Msg, MsgBox } from '../ui';
               Apify search "{{ filters.title }}" ({{ filters.date_from }} to {{ filters.date_to }}):
             }
             {{ statusText(run) }}
+            @if (run.related_titles?.length) {
+              <div class="muted">Also searched {{ run.related_titles!.join(', ') }}.</div>
+            }
+            @if (separateApifyRun()?.id === run.id) {
+              <span class="muted"> This run used different filters.</span>
+              @if (run.results.length) {
+                <button type="button" class="link-btn" (click)="toggleSeparateApify(run.id)">
+                  {{ showingSeparateApify() ? 'Show standard search results' : 'View this Apify result list' }}
+                </button>
+              }
+            }
           </div>
         }
         @if (state.apifyError()) { <div class="warn-text" data-testid="apify-error">{{ state.apifyError() }}</div> }
@@ -76,10 +87,14 @@ import { Msg, MsgBox } from '../ui';
       @if (result(); as r) {
         <p class="small muted" data-testid="sources">
           @for (s of r.sources; track s.name) {
-            <span [class.warn-text]="!s.ok" [title]="s.note">{{ s.name }}: {{ s.ok ? s.kept + ' kept of ' + s.found : 'off' }}</span>
+            <span [class.warn-text]="!s.ok" [title]="s.note">{{ s.name }}: {{ s.ok ? s.kept + ' kept of ' + s.found : s.note.startsWith('Off:') ? 'off' : 'unavailable' }}</span>
             @if (!$last) { · }
           }
         </p>
+        <p class="small muted">Sources return a limited set of listings. Kept counts reflect your title, country and date filters and removal of duplicates.</p>
+        @if (r.related_titles?.length) {
+          <p class="small muted">Related titles included in the search: {{ r.related_titles!.join(', ') }}.</p>
+        }
         @for (s of r.sources; track s.name) {
           @if (!s.ok && s.note) { <div class="small muted">{{ s.name }}: {{ s.note }}</div> }
         }
@@ -96,12 +111,16 @@ import { Msg, MsgBox } from '../ui';
     @if (busy()) {
       <div class="card empty" data-testid="searching"><span class="spinner"></span> Searching the job sources… this takes a few seconds.</div>
     }
-    @if (result() || apifyJobs().length) {
+    @if (standardResult() || apifyJobs().length) {
       <div class="card" data-testid="found-jobs">
-        @if (result(); as r) {
-          <p class="small" style="margin-top:0"><b>{{ jobs().length }} jobs</b> in {{ r.country }}, posted {{ r.date_from }} to {{ r.date_to }}{{ apifyJobs().length ? ' (including employer career sites from Apify)' : '' }}.</p>
+        @if (standardResult(); as r) {
+          <p class="small" style="margin-top:0"><b>{{ jobs().length }} jobs</b> in {{ r.country }} for “{{ r.query }}”, posted {{ r.date_from }} to {{ r.date_to }}{{ apifyJobs().length ? ' (including employer career sites from Apify)' : '' }}.</p>
         } @else {
-          <p class="small" style="margin-top:0"><b>{{ jobs().length }} jobs</b> from employer career sites (Apify).</p>
+          <p class="small" style="margin-top:0"><b>{{ jobs().length }} jobs</b> from employer career sites (Apify).
+            @if (state.apifyRun()?.filters; as f) {
+              “{{ f.title }}” in {{ countryName(f.country) }}, posted {{ f.date_from }} to {{ f.date_to }}.
+            }
+          </p>
         }
         @if (jobs().length) {
           <div class="toolbar">
@@ -116,6 +135,7 @@ import { Msg, MsgBox } from '../ui';
                   <td><b><a [href]="j.url" target="_blank" rel="noopener">{{ j.title }}</a></b><br>
                     <span class="muted small">{{ j.company }}</span>
                     @if (j.new_since_last_run) { <span class="label">New</span> }
+                    @if (j.title_match === 'partial') { <span class="label">Related title</span> }
                     @if (j.salary_text) { <div class="small">{{ j.salary_text }}</div> }
                     @if (j.technical_matches?.length) { <div class="small good">Evidence: {{ j.technical_matches!.slice(0, 5).join(', ') }}</div> }
                     @if (j.technical_gaps?.length) { <div class="small warn-text">Review: {{ j.technical_gaps!.slice(0, 5).join(', ') }}</div> }</td>
@@ -169,9 +189,25 @@ export class FindJobsPage implements OnInit, OnDestroy {
   protected readonly dateTo = this.state.dateTo;
   protected readonly result = this.state.result;
   protected readonly countries = signal<CountryOption[]>([]);
+  private readonly selectedApifyRun = signal<number | null>(null);
+  protected readonly separateApifyRun = computed(() => {
+    const run = this.state.apifyRun();
+    const result = this.result();
+    if (run?.status !== 'SUCCEEDED' || !run.filters || !result) return null;
+    const f = run.filters;
+    const sameTitle = f.title.trim().toLowerCase() === result.query.trim().toLowerCase();
+    const sameCountry = f.country.toUpperCase() === result.country.toUpperCase() ||
+      this.countryName(f.country).toLowerCase() === result.country.toLowerCase();
+    return sameTitle && sameCountry && f.date_from === result.date_from && f.date_to === result.date_to ? null : run;
+  });
+  protected readonly showingSeparateApify = computed(() => {
+    const run = this.separateApifyRun();
+    return !!run && run.id === this.selectedApifyRun();
+  });
+  protected readonly standardResult = computed(() => this.showingSeparateApify() ? null : this.result());
   protected readonly apifyJobs = computed(() => {
     const run = this.state.apifyRun();
-    return run && run.status === 'SUCCEEDED' ? run.results : [];
+    return run?.status === 'SUCCEEDED' && (!this.separateApifyRun() || this.showingSeparateApify()) ? run.results : [];
   });
   /** Your free results and the Apify results in one list: the same job once (title and company), the employer's
    * own career-site link preferred over an aggregator's. */
@@ -179,7 +215,7 @@ export class FindJobsPage implements OnInit, OnDestroy {
     const key = (j: FoundJob) => `${j.title}|${j.company}`.toLowerCase().replace(/\W+/g, ' ').trim();
     const aggregator = (j: FoundJob) => /adzuna|jooble|jsearch/i.test(j.source) || j.description_is_excerpt;
     const out = new Map<string, FoundJob>();
-    for (const j of this.result()?.results ?? []) out.set(key(j), j);
+    for (const j of this.standardResult()?.results ?? []) out.set(key(j), j);
     for (const j of this.apifyJobs()) {
       const old = out.get(key(j));
       if (!old || aggregator(old)) out.set(key(j), j);
@@ -201,6 +237,15 @@ export class FindJobsPage implements OnInit, OnDestroy {
   protected readonly busy = this.state.searching;
   protected readonly msg = signal<Msg | null>(null);
 
+  protected countryName(code: string) {
+    return this.countries().find(c => c.code === code.toUpperCase())?.name ?? code;
+  }
+
+  protected toggleSeparateApify(id: number) {
+    this.selectedApifyRun.set(this.showingSeparateApify() ? null : id);
+    this.newOnly.set(false);
+  }
+
   protected openPresets(e: Event) {
     if ((e.target as HTMLDetailsElement).open) void this.loadPresets();
   }
@@ -221,6 +266,7 @@ export class FindJobsPage implements OnInit, OnDestroy {
   }
 
   protected async runPreset(preset: SearchPreset) {
+    this.selectedApifyRun.set(null);
     this.newOnly.set(false);
     await this.state.runPreset(preset.id, preset.filters.title);
     await this.loadPresets();
@@ -296,6 +342,7 @@ export class FindJobsPage implements OnInit, OnDestroy {
       this.msg.set({ kind: 'bad', text: 'Enter a job title.' });
       return;
     }
+    this.selectedApifyRun.set(null);
     this.msg.set(null);
     await this.state.search({ title: this.title().trim(), country: this.country(),
                               date_from: this.dateFrom(), date_to: this.dateTo() });
@@ -307,6 +354,7 @@ export class FindJobsPage implements OnInit, OnDestroy {
       this.msg.set({ kind: 'bad', text: 'Enter a job title.' });
       return;
     }
+    this.selectedApifyRun.set(null);
     this.state.startApify({ title: this.title().trim(), country: this.country(), date_from: this.dateFrom(),
                             date_to: this.dateTo() });
   }

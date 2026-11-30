@@ -96,6 +96,41 @@ def test_a_failing_source_doesnt_stop_the_others_and_adzuna_needs_a_key(monkeypa
     assert status["Remotive"].ok and r.results
 
 
+def test_search_fetches_related_software_qa_titles_without_relaxing_country_or_date(monkeypatch):
+    monkeypatch.setenv("ADZUNA_APP_ID", "fake-id")
+    monkeypatch.setenv("ADZUNA_APP_KEY", "fake-key")
+    calls = []
+    fallback = make_fetch(calls)
+
+    def fetch(url):
+        if "title_only=SDET" in url:
+            calls.append(url)
+            template = ADZUNA["results"][0]
+            return {"results": [
+                {**template, "id": idx, "title": title, "created": date,
+                 "location": {"display_name": "Toronto, Ontario"},
+                 "redirect_url": f"https://adzuna.example/land/{idx}",
+                 "company": {"display_name": f"Company {idx} (fictional)"}}
+                for idx, title, date in [
+                    ("qa1", "Senior Software Development Engineer in Test", D(1)),
+                    ("qa2", "Test Automation Engineer", D(1)),
+                    ("qa3", "Electrical Engineer – Quality Assurance / Quality Control", D(1)),
+                    ("qa4", "Senior QA Analyst", D(30)),
+                ]
+            ]}
+        return fallback(url)
+
+    r = job_search.search("QA Engineer", "CA", TODAY - timedelta(days=7), TODAY, fetch)
+    titles = {j.title: j.title_match for j in r.results}
+    assert titles["Senior Software Development Engineer in Test"] == "partial"
+    assert titles["Test Automation Engineer"] == "partial"
+    assert "Electrical Engineer – Quality Assurance / Quality Control" not in titles
+    assert "Senior QA Analyst" not in titles
+    assert "SDET" in r.related_titles
+    assert len([url for url in calls if "adzuna.com" in url]) <= 7
+    assert job_search.title_queries("Lead Salesforce QA Engineer") == ["Lead Salesforce QA Engineer"]
+
+
 @pytest.mark.parametrize("location, code, expected", [
     ("Toronto, ON", "CA", "Toronto, ON"),
     ("Remote (USA or Canada)", "CA", "Remote (USA or Canada)"),

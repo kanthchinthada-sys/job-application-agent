@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 
+import { FindJobsState } from '../find-jobs-state';
 import { button, settle, setup, text } from '../testing/setup';
 import { FindJobsPage } from './find-jobs-page';
 
@@ -144,6 +145,33 @@ describe('FindJobsPage', () => {
     expect(links).not.toContain('https://adzuna.example/1');
     expect(text(fixture)).toContain('Workday career site (via Apify)');
     vi.useRealTimers();
+  });
+
+  it.each([
+    { title: 'Senior QA' },
+    { date_from: '2026-11-12' },
+    { country: 'US' },
+  ])('keeps a paid run accessible without counting it under different filters (%o)', async differingFilters => {
+    const { fixture, http } = await render(SETTINGS);
+    button(fixture, 'Search').click();
+    http.expectOne('/search').flush({ method: 'job_search_v1', query: 'QA Engineer', country: 'Canada',
+      date_from: '2026-11-08', date_to: '2026-11-14', results: [JOB], sources: [] });
+    TestBed.inject(FindJobsState).apifyRun.set({ ...RUN, filters: { ...RUN.filters, ...differingFilters },
+      status: 'SUCCEEDED', active: false, found: 2, kept: 1, cost_usd: 0.01, results: [CAREER] });
+    await settle(fixture);
+
+    expect(text(fixture)).toContain('1 jobs in Canada for “QA Engineer”');
+    expect(text(fixture)).toContain('This run used different filters.');
+    expect(text(fixture)).not.toContain('Initech (fictional)');
+    button(fixture, 'View this Apify result list').click();
+    await settle(fixture);
+    expect(text(fixture)).toContain('Initech (fictional)');
+    expect(text(fixture)).not.toContain('Globex (fictional)');
+    button(fixture, 'Show standard search results').click();
+    await settle(fixture);
+    expect(text(fixture)).toContain('Globex (fictional)');
+    expect(text(fixture)).not.toContain('Initech (fictional)');
+    http.expectNone('/search/apify');
   });
 
   it('says how to turn Apify on when it is not set up, and shows errors clearly', async () => {

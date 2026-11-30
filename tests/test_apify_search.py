@@ -110,7 +110,9 @@ def test_a_run_sends_only_the_filters_and_its_results_are_filtered_and_deduplica
         assert "timeout=60" in url and "maxItems=25" in url and "maxTotalChargeUsd=0.2" in url   # the limits
         assert set(sent) == {"queries", "locations", "search_description", "posted_after", "posted_before",
                              "page_size", "description_format"}
-        assert sent["queries"] == ["QA Engineer"] and sent["locations"] == ["Canada"] and sent["page_size"] == 25
+        assert sent["queries"] == ["QA Engineer", "Quality Assurance Engineer", "SDET", "Test Automation Engineer",
+                                   "Software Test Engineer"]
+        assert sent["locations"] == ["Canada"] and sent["page_size"] == 25
         fake.status = "SUCCEEDED"
         done = c.get(f"/search/apify/{started['id']}").json()
     assert done["status"] == "SUCCEEDED" and not done["active"] and done["cost_usd"] == 0.02
@@ -123,6 +125,26 @@ def test_a_run_sends_only_the_filters_and_its_results_are_filtered_and_deduplica
     blank = by_company[""]
     assert blank["description"] == "" and blank["company"] == ""            # unavailable fields stay blank
     assert done["found"] == 5 and done["kept"] == 2
+
+
+def test_apify_retains_related_senior_qa_results_and_preserves_the_run_budget(db_path, configured):
+    base = ITEMS[0]
+    fake = FakeApify(items=[
+        {**base, "title": "Senior SDET"},
+        {**base, "title": "Junior QA Engineer"},
+        {**base, "title": "Senior Quality Assurance Engineer – Construction"},
+    ])
+    with _client(db_path, fake) as c:
+        started = c.post("/search/apify", json={**BODY, "title": "Senior QA"}).raise_for_status().json()
+        _, url, payload = fake.starts()[0]
+        assert "maxItems=25" in url and "maxTotalChargeUsd=0.2" in url
+        assert payload["queries"][0] == "Senior QA" and "Senior SDET" in payload["queries"]
+        assert all(title.startswith("Senior ") for title in payload["queries"])
+        assert len(payload["queries"]) <= 5 and payload["search_description"] is False
+        fake.status = "SUCCEEDED"
+        done = c.get(f"/search/apify/{started['id']}").raise_for_status().json()
+    assert [row["title"] for row in done["results"]] == ["Senior SDET"]
+    assert len(fake.starts()) == 1
 
 
 def test_a_double_click_or_a_retry_never_starts_a_second_paid_run(db_path, configured):

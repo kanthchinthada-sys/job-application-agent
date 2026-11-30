@@ -51,7 +51,11 @@ with other names needs a small change in `app/apify_search.py` (`to_found_job`).
 
 ## What is sent, and what stays
 
-Sent to Apify: the job title you typed, the country's name, the date range, and the page size. Nothing else.
+Sent to Apify: the job title you typed, the country's name, the date range, and the page size. For common software
+QA searches, the default Actor also receives related titles such as SDET and Test Automation Engineer. The titles
+are searched together in one run. Your configured result and cost limits apply to that run. The default Actor
+accepts at most five titles and 100 results per page. [ATS Jobs API input documentation](https://apify.com/jobo.world/ats-jobs-api)
+
 Profiles, resumes, cover letters and experience records never leave the app. Runs and their results are stored in
 the signed-in account's own workspace, so each account sees only its searches.
 

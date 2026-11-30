@@ -89,7 +89,7 @@ def settings() -> dict:
     actor = (os.environ.get("APIFY_ACTOR_ID") or DEFAULT_ACTOR).strip()
     return {"configured": bool(os.environ.get("APIFY_API_TOKEN", "").strip()),
             "actor": actor,
-            "max_results": _env_int("APIFY_MAX_RESULTS", 50, 1, 500),
+            "max_results": _env_int("APIFY_MAX_RESULTS", 50, 1, 100 if actor == DEFAULT_ACTOR else 500),
             "timeout_secs": _env_int("APIFY_TIMEOUT_SECS", 180, 30, 1800),
             "max_cost_usd": _env_float("APIFY_MAX_COST_USD", 0.50, 0.01, 50.0),
             "reuse_minutes": _env_int("APIFY_REUSE_MINUTES", 60, 0, 1440)}
@@ -129,9 +129,11 @@ def http(method: str, url: str, body: object = None) -> dict:
     return data.get("data", data) if isinstance(data, dict) else {"items": data}
 
 
-def actor_input(title: str, country: job_search.Country, date_from: date, date_to: date, max_results: int) -> dict:
+def actor_input(title: str, country: job_search.Country, date_from: date, date_to: date, max_results: int,
+                actor: str = DEFAULT_ACTOR) -> dict:
     """Only the search filters: the title, the country and the date range (and how many jobs)."""
-    return {"queries": [title], "locations": [country.name], "search_description": False,
+    queries = job_search.title_queries(title) if actor == DEFAULT_ACTOR else [title]
+    return {"queries": queries, "locations": [country.name], "search_description": False,
             "posted_after": date_from.isoformat(), "posted_before": (date_to + timedelta(days=1)).isoformat(),
             "page_size": max_results, "description_format": "markdown"}
 
@@ -208,8 +210,10 @@ def _iso(t: datetime) -> str:
     return t.isoformat(timespec="seconds")
 
 
-def _filters_key(f: dict) -> str:
-    return json.dumps({k: f[k] for k in ("title", "country", "date_from", "date_to")}, sort_keys=True).lower()
+def _filters_key(filters: dict, queries: list[str]) -> str:
+    # A cached single-title run must not stand in for a new expanded search.
+    key = {**filters, "queries": queries} if len(queries) > 1 else filters
+    return json.dumps(key, sort_keys=True).lower()
 
 
 def ensure_table(conn) -> None:
@@ -236,7 +240,8 @@ def start_run(conn, title: str, country_code: str, date_from: date, date_to: dat
     country = job_search.COUNTRIES[country_code]
     filters = {"title": title, "country": country_code, "date_from": date_from.isoformat(),
                "date_to": date_to.isoformat()}
-    key = _filters_key(filters)
+    body = actor_input(title, country, date_from, date_to, s["max_results"], s["actor"])
+    key = _filters_key(filters, body["queries"])
     ensure_table(conn)
     with _lock_for(conn):
         active = conn.execute(f"SELECT id FROM apify_runs WHERE status IN ({','.join('?' * len(ACTIVE))}) "
@@ -258,7 +263,7 @@ def start_run(conn, title: str, country_code: str, date_from: date, date_to: dat
         run_id = cur.lastrowid
     # the paid call happens outside the lock; the STARTING row already blocks a second run
     try:
-        run = _start(s["actor"], actor_input(title, country, date_from, date_to, s["max_results"]), s, request)
+        run = _start(s["actor"], body, s, request)
     except ApifyError as exc:
         conn.execute("UPDATE apify_runs SET status = 'ERROR', message = ?, finished_at = ? WHERE id = ?",
                      (str(exc), _iso(_now()), run_id))
@@ -338,6 +343,7 @@ def _out(row: dict, already_added=None) -> dict:
             j.already_added_job_id = already_added(j.url)
     return {"id": row["id"], "status": row["status"], "message": row["message"], "actor": row["actor"],
             "filters": json.loads(row["filters"]), "found": row["found"], "kept": len(results),
+            "related_titles": json.loads(row["filters_key"]).get("queries", [])[1:],
             "cost_usd": row["cost_usd"], "max_cost_usd": row["max_cost_usd"], "max_results": row["max_results"],
             "timeout_secs": row["timeout_secs"], "started_at": row["started_at"], "finished_at": row["finished_at"],
             "active": row["status"] in ACTIVE, "results": [j.model_dump() for j in results],

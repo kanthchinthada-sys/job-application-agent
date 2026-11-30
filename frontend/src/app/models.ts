@@ -187,7 +187,7 @@ export interface ElsewhereLink { name: string; url: string; note: string; }
 export interface SourceStatus { name: string; ok: boolean; found: number; kept: number; note: string; }
 export interface SearchResult {
   method: string; query: string; country: string; date_from: string; date_to: string;
-  results: FoundJob[]; sources: SourceStatus[]; elsewhere?: ElsewhereLink[];
+  results: FoundJob[]; sources: SourceStatus[]; elsewhere?: ElsewhereLink[]; related_titles?: string[];
 }
 /** Apify (optional, paid): structured listings from employer career sites, run in the background. */
 export interface ApifySettings {
@@ -196,6 +196,7 @@ export interface ApifySettings {
 export interface ApifyRun {
   id: number; status: string; message: string; actor: string;
   filters: { title: string; country: string; date_from: string; date_to: string };
+  related_titles?: string[];
   found: number | null; kept: number; cost_usd: number | null; max_cost_usd: number; max_results: number;
   timeout_secs: number; started_at: string; finished_at: string | null; active: boolean; results: FoundJob[];
   reused?: string;
