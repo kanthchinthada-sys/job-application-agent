@@ -17,6 +17,13 @@ WORKDIR /app
 COPY requirements-app.txt .
 RUN pip install -r requirements-app.txt
 
+# Headless Chromium for résumé PDFs (page measurement and printing), plus Liberation Serif: the same letter widths
+# as Times New Roman, the résumé font, so a résumé fits its pages here exactly as it does on a Mac.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-liberation fonts-dejavu-core \
+    && python -m playwright install --with-deps --only-shell chromium \
+    && rm -rf /var/lib/apt/lists/*
+
 # Only what the app needs: no tests, no data, no secrets (see .dockerignore)
 COPY app ./app
 COPY examples ./examples
@@ -31,4 +38,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=4).status == 200 else 1)"
 
 # --no-access-log: our own request log is used instead (it never records query strings)
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+# --proxy-headers: behind a hosting proxy (Fly.io), the request's real scheme is https
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--proxy-headers", "--forwarded-allow-ips", "*"]

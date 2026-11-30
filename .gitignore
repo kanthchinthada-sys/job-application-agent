@@ -23,3 +23,6 @@ data/
 private/
 work/
 outputs/
+
+# downloads of the Fly.io server data (scripts/fly_backup.sh): private
+fly-backups/

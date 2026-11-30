@@ -14,6 +14,9 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+import mimetypes
+
+mimetypes.add_type("application/manifest+json", ".webmanifest")   # the home-screen app manifest
 
 import sqlite3
 
@@ -40,7 +43,8 @@ UI_DIR = PROJECT_ROOT / "frontend" / "dist" / "frontend" / "browser"   # output 
 def create_app(db_path: Path | None = None, llm: LLMClient | None = None, fetch=None,
                password: str | None = None, log_dir: Path | None = None, log_level: str = "INFO",
                ui_dir: Path | None = None, fetch_page=None, request_api=None, accounts: bool = False,
-               local_browser: bool = False, career_browser_factory=None) -> FastAPI:
+               local_browser: bool = False, career_browser_factory=None, signup: str = "open",
+               admins: tuple[str, ...] = ()) -> FastAPI:
     """``password``: turn on sign-in (main.py passes APP_PASSWORD). ``log_dir``: also log to a file.
     ``ui_dir``: the built Angular screen (default frontend/dist/frontend/browser), served at /ui/ if it exists."""
     db_path = Path(db_path) if db_path else get_db_path()
@@ -169,7 +173,7 @@ def create_app(db_path: Path | None = None, llm: LLMClient | None = None, fetch=
     # Order matters: the middleware added LAST runs FIRST, so logging wraps sign-in and sees every 401.
     if accounts:
         from app.accounts import AccountStore, install_accounts
-        install_accounts(app, AccountStore(db_path.parent, legacy_db=db_path))
+        install_accounts(app, AccountStore(db_path.parent, legacy_db=db_path, signup=signup, admins=admins))
         app.state.auth = None
     else:
         auth.install_auth(app, password)

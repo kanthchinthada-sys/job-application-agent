@@ -77,6 +77,11 @@ export interface AiSettings {
 export interface Health { status: string; password_protection: boolean; accounts?: boolean; }
 export interface Me {
   username: string | null; accounts: boolean; local_data_available: boolean;
+  is_admin?: boolean; invite_only?: boolean;
+}
+
+export interface Invite {
+  id: number; note: string; created_at: string; used_at: string | null; used_by: string | null;
 }
 
 export interface PreferenceCheck {

@@ -8,6 +8,7 @@ import { Msg, MsgBox } from '../ui';
 import { BankPanel } from './bank-panel';
 import { ProviderBenchmarkPanel } from './provider-benchmark-panel';
 import { AiProviderPanel } from './ai-provider-panel';
+import { InvitesPanel } from './invites-panel';
 
 /**
  * Your profile. New users start here: upload a resume, check what was read, save. Everything comes from your own
@@ -15,7 +16,7 @@ import { AiProviderPanel } from './ai-provider-panel';
  */
 @Component({
   selector: 'app-profile-page',
-  imports: [FormsModule, MsgBox, BankPanel, AiProviderPanel, ProviderBenchmarkPanel],
+  imports: [FormsModule, MsgBox, BankPanel, AiProviderPanel, ProviderBenchmarkPanel, InvitesPanel],
   template: `
     <div class="card" data-testid="resume-upload">
       @if (setup() && !hasProfile()) {
@@ -122,6 +123,7 @@ import { AiProviderPanel } from './ai-provider-panel';
     }
     @if (!setup()) {
     <app-ai-provider-panel />
+    @if (admin()) { <app-invites-panel /> }
     <app-provider-benchmark-panel />
     <app-bank-panel />
 
@@ -153,11 +155,12 @@ export class ProfilePage implements OnInit {
   protected readonly preview = signal<ResumeImport | null>(null);
 
   async ngOnInit() {
-    this.api.me().then(m => this.localData.set(!!m.local_data_available)).catch(() => {});
+    this.api.me().then(m => { this.localData.set(!!m.local_data_available); this.admin.set(!!m.is_admin); }).catch(() => {});
     await this.load();
   }
 
   protected readonly localData = signal(false);
+  protected readonly admin = signal(false);
   protected readonly claiming = signal(false);
   protected readonly claimMsg = signal<Msg | null>(null);
   protected setupCode = '';

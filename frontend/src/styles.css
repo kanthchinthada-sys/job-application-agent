@@ -118,6 +118,15 @@ code { background: #f1f3f6; padding: 1px 4px; border-radius: 4px; font-size: 12p
   th, td { padding: 8px 6px; }
   .timeline li { flex-direction: column; gap: 2px; }
   .hide-narrow { display: none; }
+  /* phones: 16px text in fields stops iOS zooming in on every tap; bigger buttons are easier to hit */
+  input, textarea, select { font-size: 16px; }
+  button.primary, button.secondary, a.button { padding: 10px 14px; }
+  .card table { display: block; overflow-x: auto; }
+  pre, code { white-space: pre-wrap; word-break: break-word; }
+}
+/* opened from the home screen: keep clear of the notch and the home bar */
+@supports (padding: env(safe-area-inset-top)) {
+  body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 }
 
 /* resume import review: fields the reader was unsure about */

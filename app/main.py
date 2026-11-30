@@ -22,7 +22,14 @@ from app.api import create_app  # noqa: E402
 _accounts = os.environ.get("JOB_AGENT_ACCOUNTS", "on").strip().lower() not in ("off", "0", "false", "no")
 app = create_app(password=None if _accounts else get_password(), log_dir=LOG_DIR,
                  log_level=os.environ.get("LOG_LEVEL", "INFO"), accounts=_accounts,
-                 local_browser=os.environ.get("JOB_AGENT_AUTO_APPLY", "on").lower() not in {"off", "0", "false"})
+                 local_browser=os.environ.get("JOB_AGENT_AUTO_APPLY", "on").lower() not in {"off", "0", "false"},
+                 # a copy on the internet: JOB_AGENT_SIGNUP=invite, and the admins who may make invite codes
+                 signup=os.environ.get("JOB_AGENT_SIGNUP", "open"),
+                 admins=tuple(os.environ.get("JOB_AGENT_ADMINS", "").split(",")))
+if os.environ.get("JOB_AGENT_BACKUPS", "off").strip().lower() in {"on", "1", "true", "yes"}:
+    from app import backups
+    from app.config import get_db_path
+    backups.start(get_db_path().parent)               # a copy of every database each day, the last 14 kept
 _port = os.environ.get("PORT", "8000")
 print(f"\n  Job Application Agent is running. Open:  http://127.0.0.1:{_port}/ui/\n", flush=True)
 if _accounts and (_code := app.state.accounts.setup_code()):

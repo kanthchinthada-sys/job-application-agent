@@ -257,6 +257,12 @@ cp .env.example .env      # then edit .env; it is git-ignored
 Accounts are on by default. With `JOB_AGENT_ACCOUNTS=off` the app has one shared workspace; `APP_PASSWORD=...`
 then protects it with a single password. It only listens on your own computer either way.
 
+## Use it on your phone (Fly.io)
+
+To use the app from your phone with your computer off, and share it with friends (invite-only, each with their
+own private workspace and their own AI key), run it on Fly.io: see [docs/fly.md](docs/fly.md). On the phone it is
+added to the home screen and opens like an app.
+
 ## Run with Docker (optional)
 
 Needs Docker Desktop. Ollama keeps running on your Mac as usual.

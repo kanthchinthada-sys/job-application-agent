@@ -6,7 +6,7 @@ import {
   AIMatchReport, AiSettings, AiStatus, Application, BankImportReport, BankRecord, RecordStatus, BoardSearch, Doc, ExtractedSkills, Handoff, Health, ImportedJob, Job, MatchReport,
   NewJob, QuickAdd, ResumeImport, CountryOption, SearchResult, FoundJob, PrepareFoundResult, ApifyRun, ApifySettings, Preparation, Me, Requirements,
   Activity, IntakeStatus, GapSuggestion, VerifiedGapEvidence, SearchFilters, SearchPreset, InterviewPrep, SectionEdit, SectionReview, BenchmarkResult,
-  TechnicalCoverage, EvidencePreview, ResumePdfCheck, AutoApplySetup, AutoApplyRun, AutoApplyApproval, AutoApplyScreening } from './models';
+  TechnicalCoverage, EvidencePreview, ResumePdfCheck, AutoApplySetup, AutoApplyRun, AutoApplyApproval, AutoApplyScreening, Invite } from './models';
 
 /** An error from the backend, with its readable message (FastAPI's "detail"). */
 export class ApiError extends Error {
@@ -48,6 +48,9 @@ export class Api {
   }
   logout() { return this.call(this.http.post('/logout', {})); }
   me() { return this.call(this.http.get<Me>('/auth/me')); }
+  invites() { return this.call(this.http.get<{ invite_only: boolean; invites: Invite[] }>('/auth/invites')); }
+  createInvite(note: string) { return this.call(this.http.post<{ code: string; link: string }>('/auth/invites', { note })); }
+  revokeInvite(id: number) { return this.call(this.http.delete(`/auth/invites/${id}`)); }
   claimLocalData(setupCode: string) {
     return this.call(this.http.post<Record<string, unknown>>('/auth/claim-local-data', { setup_code: setupCode }));
   }

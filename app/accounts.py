@@ -14,6 +14,7 @@
 
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import shutil
@@ -34,7 +35,10 @@ COOKIE = "job_agent_session"
 SESSION_DAYS = 14
 MAX_FAILURES = 5
 LOCKOUT_SECONDS = 60
-OPEN_PATHS = {"/login", "/auth/login", "/auth/register", "/health", "/health/live"}
+OPEN_PATHS = {"/login", "/auth/login", "/auth/register", "/health", "/health/live",
+              # the home-screen icon and app name, so a phone can add the app even from the sign-in page
+              "/ui/manifest.webmanifest", "/ui/icons/icon-192.png", "/ui/icons/icon-512.png",
+              "/ui/icons/apple-touch-icon.png", "/ui/favicon.ico"}
 USERNAME = re.compile(r"^[A-Za-z0-9._@+-]{3,60}$")
 MIN_PASSWORD = 8
 
@@ -49,6 +53,15 @@ CREATE TABLE IF NOT EXISTS sessions (
     token_hash  TEXT PRIMARY KEY,             -- sha256 of the cookie value: a stolen database can't sign in
     user_id     INTEGER NOT NULL REFERENCES users(id),
     expires_at  REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invites (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_hash   TEXT NOT NULL UNIQUE,         -- sha256 of the code: the code itself is shown once, never stored
+    note        TEXT NOT NULL DEFAULT '',     -- who it is for
+    created_by  INTEGER,
+    created_at  TEXT NOT NULL,
+    used_by     INTEGER REFERENCES users(id),
+    used_at     TEXT
 );
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -75,6 +88,14 @@ def _check_password(password: str, stored: str) -> bool:
         return False
 
 
+def _norm_code(code: str | None) -> str:
+    return re.sub(r"[^A-Z0-9]", "", (code or "").upper())
+
+
+def _code_hash(code: str) -> str:
+    return hashlib.sha256(_norm_code(code).encode()).hexdigest()
+
+
 class User(BaseModel):
     id: int
     username: str
@@ -83,10 +104,14 @@ class User(BaseModel):
 class AccountStore:
     """Users, sessions and each user's workspace file."""
 
-    def __init__(self, root: Path, legacy_db: Path | None = None):
+    def __init__(self, root: Path, legacy_db: Path | None = None, signup: str = "open",
+                 admins: tuple[str, ...] | list[str] = ()):
         self.root = Path(root)
         self.path = self.root / "accounts.db"
         self.legacy_db = legacy_db
+        # "invite": creating an account needs a one-time invite code (for a copy reachable from the internet)
+        self.invite_only = signup.strip().lower() == "invite"
+        self.admins = {a.strip().lower() for a in admins if a.strip()}
         self._ready: set[int] = set()
         self._lock = threading.Lock()
         self.failures: dict[str, tuple[int, float]] = {}      # username -> (failures in a row, locked until)
@@ -100,19 +125,54 @@ class AccountStore:
         return conn
 
     # --- users and sessions -----------------------------------------------------------------------------
-    def create_user(self, username: str, password: str) -> User:
+    def create_user(self, username: str, password: str, invite: str = "") -> User:
         username = username.strip()
         if not USERNAME.match(username):
             raise ValueError("Choose a username of 3-60 letters, digits or . _ @ + - (an email address works).")
         if len(password) < MIN_PASSWORD:
             raise ValueError(f"Use a password of at least {MIN_PASSWORD} characters.")
+        if self.invite_only and not _norm_code(invite):
+            raise PermissionError("Creating an account needs an invite code. Ask the person who runs this app.")
         try:
             with self._conn() as c:
+                if self.invite_only:
+                    row = c.execute("SELECT id FROM invites WHERE code_hash = ? AND used_by IS NULL",
+                                    (_code_hash(invite),)).fetchone()
+                    if row is None:
+                        raise PermissionError("That invite code is not right, or it was already used.")
                 cur = c.execute("INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
                                 (username, _hash_password(password), _now()))
+                if self.invite_only:
+                    # same transaction: a code is used exactly once, even by two sign-ups at the same moment
+                    if not c.execute("UPDATE invites SET used_by = ?, used_at = ? WHERE id = ? AND used_by IS NULL",
+                                     (cur.lastrowid, _now(), row["id"])).rowcount:
+                        raise PermissionError("That invite code was just used.")
                 return User(id=cur.lastrowid, username=username)
         except sqlite3.IntegrityError as exc:
             raise ValueError("That username is taken. Sign in instead, or choose another one.") from exc
+
+    # --- invites (signup = "invite") ---------------------------------------------------------------------
+    def is_admin(self, user: User) -> bool:
+        return user.username.lower() in self.admins
+
+    def create_invite(self, note: str = "", created_by: int | None = None) -> str:
+        """A new one-time invite code. Only its hash is kept: the code is shown this once."""
+        alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"            # no 0/O or 1/I/L to misread
+        code = "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3))
+        with self._conn() as c:
+            c.execute("INSERT INTO invites (code_hash, note, created_by, created_at) VALUES (?, ?, ?, ?)",
+                      (_code_hash(code), note.strip()[:80], created_by, _now()))
+        return code
+
+    def list_invites(self) -> list[dict]:
+        with self._conn() as c:
+            rows = c.execute("SELECT i.id, i.note, i.created_at, i.used_at, u.username AS used_by FROM invites i "
+                             "LEFT JOIN users u ON u.id = i.used_by ORDER BY i.id DESC").fetchall()
+        return [dict(r) for r in rows]
+
+    def revoke_invite(self, invite_id: int) -> bool:
+        with self._conn() as c:
+            return bool(c.execute("DELETE FROM invites WHERE id = ? AND used_by IS NULL", (invite_id,)).rowcount)
 
     def authenticate(self, username: str, password: str) -> User | None:
         with self._conn() as c:
@@ -251,12 +311,23 @@ class Credentials(BaseModel):
     password: str
 
 
+class Registration(Credentials):
+    invite: str = ""
+
+
+class InviteIn(BaseModel):
+    note: str = ""
+
+
 class ClaimIn(BaseModel):
     setup_code: str = ""
 
 
 LOGIN_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · Job Application Agent</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Sign in · Job Application Agent</title>
+<link rel="manifest" href="/ui/manifest.webmanifest"><link rel="apple-touch-icon" href="/ui/icons/apple-touch-icon.png">
+<meta name="theme-color" content="#2457c5"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Job Agent">
 <style>
 :root{--bg:#f3f4f6;--panel:#fff;--text:#1f2937;--muted:#6b7280;--line:#e5e7eb;--blue:#2457c5}
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);
@@ -266,12 +337,12 @@ h1{font-size:19px;margin:0 0 4px}p{color:var(--muted);font-size:14px;margin:0 0 
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:16px}
 .tabs button{background:none;border:0;border-bottom:2px solid transparent;padding:8px 10px;font-size:15px;cursor:pointer;color:var(--muted)}
 .tabs button[aria-selected=true]{border-color:var(--blue);color:var(--text);font-weight:600}
-label{display:block;font-size:14px;margin-top:12px}input{width:100%;padding:9px;font-size:15px;margin-top:4px;
+label{display:block;font-size:14px;margin-top:12px}input{width:100%;padding:9px;font-size:16px;margin-top:4px;
 border:1px solid #cbd5e1;border-radius:6px}.go{width:100%;margin-top:18px;padding:10px;font-size:15px;background:var(--blue);
 color:#fff;border:0;border-radius:6px;cursor:pointer}.go:disabled{opacity:.6}
 #msg{color:#b00020;min-height:20px;margin-top:12px;font-size:14px}.hint{font-size:13px;color:var(--muted);margin-top:6px}
 </style></head><body><main>
-<h1>Job Application Agent</h1><p>Your profile, jobs and documents stay on this computer, in your own workspace.</p>
+<h1>Job Application Agent</h1><p>Your profile, jobs and documents stay in your own private workspace.</p>
 <div class="tabs" role="tablist">
   <button id="t-in" role="tab" aria-selected="true" type="button">Sign in</button>
   <button id="t-up" role="tab" aria-selected="false" type="button">Create account</button>
@@ -280,11 +351,15 @@ color:#fff;border:0;border-radius:6px;cursor:pointer}.go:disabled{opacity:.6}
   <label for="u">Username or email</label><input id="u" autocomplete="username" required autofocus>
   <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required>
   <div class="hint" id="pwhint" hidden>At least 8 characters.</div>
+  <div id="invbox" hidden><label for="inv">Invite code</label>
+    <input id="inv" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX">
+    <div class="hint">You get one from the person who runs this app.</div></div>
   <button class="go" id="go" type="submit">Sign in</button>
   <div id="msg" role="alert"></div>
 </form>
 <script>
 let mode = "in";
+const INVITE_ONLY = __INVITE_ONLY__;
 const $ = id => document.getElementById(id);
 // a new sign-in starts clean: nothing the previous account kept in this browser tab survives
 try { Object.keys(sessionStorage).filter(k => k.startsWith("job-agent.")).forEach(k => sessionStorage.removeItem(k)); } catch (e) {}
@@ -294,15 +369,19 @@ function setMode(m) {
   $("go").textContent = m === "in" ? "Sign in" : "Create account";
   $("pw").autocomplete = m === "in" ? "current-password" : "new-password";
   $("pwhint").hidden = m === "in"; $("msg").textContent = "";
+  $("invbox").hidden = !(INVITE_ONLY && m === "up"); $("inv").required = INVITE_ONLY && m === "up";
 }
 $("t-in").onclick = () => setMode("in"); $("t-up").onclick = () => setMode("up");
-if (location.hash === "#create") setMode("up");
+const sentInvite = new URLSearchParams(location.search).get("invite");
+if (sentInvite) $("inv").value = sentInvite;
+if (location.hash === "#create" || sentInvite) setMode("up");
 $("f").onsubmit = async e => {
   e.preventDefault();
   $("go").disabled = true;
   const r = await fetch(mode === "in" ? "/auth/login" : "/auth/register", {method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({username: $("u").value, password: $("pw").value})}).catch(() => null);
+    body: JSON.stringify(mode === "in" ? {username: $("u").value, password: $("pw").value}
+                                         : {username: $("u").value, password: $("pw").value, invite: $("inv").value})}).catch(() => null);
   $("go").disabled = false;
   if (r && r.ok) {
     const d = await r.json();
@@ -321,19 +400,33 @@ def install_accounts(app: FastAPI, store: AccountStore) -> None:
     app.state.accounts = store
     router = APIRouter(tags=["accounts"])
 
+    secure = os.environ.get("JOB_AGENT_SECURE_COOKIES", "off").strip().lower() in {"on", "1", "true", "yes"}
+
     def _cookie(response, token: str):
-        response.set_cookie(COOKIE, token, httponly=True, samesite="strict", max_age=SESSION_DAYS * 86400, path="/")
+        # secure (JOB_AGENT_SECURE_COOKIES=on): sent only over HTTPS, for a copy on the internet
+        response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=secure,
+                            max_age=SESSION_DAYS * 86400, path="/")
 
     @router.get("/login", include_in_schema=False)
     def login_page(request: Request):
         if store.user_for(request.cookies.get(COOKIE)):
             return RedirectResponse("/ui/", status_code=303)
-        return HTMLResponse(LOGIN_PAGE)
+        return HTMLResponse(LOGIN_PAGE.replace("__INVITE_ONLY__", "true" if store.invite_only else "false"))
+
+    signup_failures: list[float] = []          # wrong invite codes in the last minute, from anyone
 
     @router.post("/auth/register")
-    def register(body: Credentials):
+    def register(body: Registration):
+        now = time.time()
+        signup_failures[:] = [t for t in signup_failures if now - t < LOCKOUT_SECONDS]
+        if store.invite_only and len(signup_failures) >= 3 * MAX_FAILURES:
+            return JSONResponse(status_code=429, content={"detail": "Too many wrong invite codes. Try again in a minute."})
         try:
-            user = store.create_user(body.username, body.password)
+            user = store.create_user(body.username, body.password, body.invite)
+        except PermissionError as exc:
+            signup_failures.append(now)
+            logger.warning("sign-up refused: invite code")
+            return JSONResponse(status_code=403, content={"detail": str(exc)})
         except ValueError as exc:
             return JSONResponse(status_code=400, content={"detail": str(exc)})
         logger.info("account created (id %s)", user.id)
@@ -373,7 +466,37 @@ def install_accounts(app: FastAPI, store: AccountStore) -> None:
         """The signed-in account. Whether local data exists is said, but never what is in it (no counts, no
         names): only the owner, with the setup code, can see and take it."""
         user: User = request.state.user
-        return {"username": user.username, "accounts": True, "local_data_available": store.legacy_available(user)}
+        return {"username": user.username, "accounts": True, "local_data_available": store.legacy_available(user),
+                "is_admin": store.is_admin(user), "invite_only": store.invite_only}
+
+    def _admin(request: Request) -> User | None:
+        user: User = request.state.user
+        return user if store.is_admin(user) else None
+
+    @router.get("/auth/invites")
+    def invites(request: Request):
+        """Invite codes made so far (never the codes themselves: only their hash is kept). Admins only."""
+        if _admin(request) is None:
+            return JSONResponse(status_code=403, content={"detail": "Only the app's administrator can see invites."})
+        return {"invite_only": store.invite_only, "invites": store.list_invites()}
+
+    @router.post("/auth/invites", status_code=201)
+    def new_invite(request: Request, body: InviteIn | None = None):
+        """A new one-time invite code for a friend. It is shown once, in this answer."""
+        user = _admin(request)
+        if user is None:
+            return JSONResponse(status_code=403, content={"detail": "Only the app's administrator can invite people."})
+        code = store.create_invite(body.note if body else "", created_by=user.id)
+        logger.info("invite created by account %s", user.id)
+        return {"code": code, "link": f"/login?invite={code}"}
+
+    @router.delete("/auth/invites/{invite_id}")
+    def revoke_invite(invite_id: int, request: Request):
+        if _admin(request) is None:
+            return JSONResponse(status_code=403, content={"detail": "Only the app's administrator can do that."})
+        if not store.revoke_invite(invite_id):
+            return JSONResponse(status_code=404, content={"detail": "No unused invite with that number."})
+        return {"revoked": True}
 
     claim_failures: dict[int, tuple[int, float]] = {}
 
@@ -411,3 +534,19 @@ def install_accounts(app: FastAPI, store: AccountStore) -> None:
         request.state.user = user
         request.state.db_path = store.db_path(user)
         return await call_next(request)
+
+
+def _main(argv: list[str]) -> int:
+    """python -m app.accounts invite [note]   one invite code (e.g. on the server: fly ssh console -C ...)"""
+    from app.config import get_db_path
+    if len(argv) < 1 or argv[0] != "invite":
+        print("Usage: python -m app.accounts invite [who it is for]")
+        return 2
+    store = AccountStore(get_db_path().parent)
+    print(store.create_invite(" ".join(argv[1:])))
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    raise SystemExit(_main(sys.argv[1:]))

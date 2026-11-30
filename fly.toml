@@ -1,0 +1,38 @@
+# Fly.io: the app on the internet, so it works from your phone with your Mac off. See docs/fly.md.
+# The app name must be unique on Fly.io: change it if `fly launch` says it's taken.
+app = "job-application-agent"
+primary_region = "yyz"            # Toronto. Others: https://fly.io/docs/reference/regions/
+
+[build]
+
+[env]
+  JOB_AGENT_ACCOUNTS = "on"
+  JOB_AGENT_SIGNUP = "invite"      # new accounts need an invite code (Profile > Invite friends)
+  JOB_AGENT_SECURE_COOKIES = "on"  # the sign-in cookie only travels over HTTPS
+  JOB_AGENT_AUTO_APPLY = "off"     # filling employer portals needs a screen: use the app on your Mac for that
+  JOB_AGENT_BACKUPS = "on"         # a copy of every database each day in data/backups (last 14 kept)
+  LOG_LEVEL = "INFO"
+  # JOB_AGENT_ADMINS is set with: fly secrets set JOB_AGENT_ADMINS=<your username>
+
+[[mounts]]
+  source = "job_agent_data"        # your workspaces, accounts and logs; kept across deploys and restarts
+  destination = "/app/data"
+  snapshot_retention = 14          # Fly keeps a daily snapshot of this disk for 14 days
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "off"       # always on: a résumé being written keeps going after you close the app
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/health/live"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"                   # Chromium needs room while it prints a résumé
