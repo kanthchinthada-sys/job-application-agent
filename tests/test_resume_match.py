@@ -214,17 +214,19 @@ def test_cloud_ai_requirements_separate_transferable_work_from_vector_search():
     assert not requirements.supports(deployment, ("serverless",))
 
 
-def test_uncatalogued_gap_can_use_model_selected_verified_evidence(client, profile_data, make_job, fake_llm):
+def test_uncatalogued_gap_can_use_model_selected_work_from_a_resume(client, profile_data, make_job, fake_llm):
     owner = profile_data["experience"][0]["company"]
     source = "Validated Databricks transformation rules and reconciled reporting data against source records."
-    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
-                                      "status": "verified", "text": source}]
+    profile_data["experience"][0]["highlights"] = [source]
     client.put("/profile", json=profile_data).raise_for_status()
     job = make_job(title="Data Engineer", description="Required skills:\n- Snowflake", required_skills=["Snowflake"],
                    preferred_skills=[])
     gap = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()[0]
-    answer = {"owner": owner, "text": source, "related": True, "why": "Related data validation work."}
-    fake_llm.queue = [{**answer, "based_on": ["EX99"]}, {**answer, "based_on": ["EX01"]}]
+    proposal = "If confirmed: Reconciled Snowflake reporting data against source records while validating Databricks transformation rules."
+    answer = {"owner": owner, "text": source, "related": True, "why": "Related data validation work.",
+              "review_bullet": proposal}
+    fake_llm.queue = [{**answer, "based_on": ["PROFILE_99"]}, {**answer, "based_on": ["PROFILE_1"]}]
     draft = client.post(f"/experience-gaps/{gap['id']}/draft").raise_for_status().json()
     assert draft["draft_is_related"] and draft["draft_text"] == source
+    assert draft["review_text"] == proposal
     assert "Cite numbered evidence" in fake_llm.calls[1]["user"]

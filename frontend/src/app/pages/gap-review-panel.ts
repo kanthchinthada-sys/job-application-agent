@@ -17,8 +17,8 @@ interface GapForm extends GapEdit { drafting: boolean; failed: string; validatio
       <div class="panel" data-testid="gap-review">
         <h3>Experience Bank suggestions</h3>
         @if (suggestions().length || verified().length) {
-          <p class="small muted">Review each gap, select the bullets you want to include, then generate one updated résumé.
-            New experience goes into the bank when you confirm you did the work.</p>
+          <p class="small muted">Suggest a bullet uses your saved experience to draft a complete line and pick an employer or project.
+            Accept a bullet only if you did the work, or select several to update the résumé together.</p>
         }
         @if (loading()) { <p class="muted">Loading suggestions…</p> }
         @if (verified().length) {
@@ -39,7 +39,6 @@ interface GapForm extends GapEdit { drafting: boolean; failed: string; validatio
             <b>{{ r.skill }}</b> <span class="small muted">· {{ r.job_title }} at {{ r.job_company }}</span>
             <p class="small muted">The posting asks for: {{ r.requirement }}</p>
             @if (forms()[r.id]; as f) {
-              @if (!r.draft_text) { <p class="small muted" data-testid="gap-example">{{ r.example }}</p> }
               @if (f.drafting) {
                 <p class="small muted" data-testid="gap-drafting">Writing a suggested bullet…</p>
               }
@@ -50,18 +49,19 @@ interface GapForm extends GapEdit { drafting: boolean; failed: string; validatio
               @if (r.draft_is_related) {
                 <p class="small"><b>Related experience · {{ r.draft_owner }}</b></p>
                 <p data-testid="related-gap-draft">{{ r.draft_text }}</p>
-                <p class="small muted">{{ r.draft_note }}</p>
                 @if (r.review_text) {
                   <p><b>Proposed bullet for review</b></p>
                   <p data-testid="proposed-gap-draft">{{ r.review_text }}</p>
+                } @else {
+                  <p class="small muted">{{ r.draft_note }}</p>
                 }
                 <div class="actions">
-                  @if (!r.record_id) {
-                    <button type="button" class="secondary" [disabled]="saving() || f.drafting"
-                            (click)="saveForReview(r)">Save draft for review</button>
+                  @if (r.review_text && !f.showDirect) {
+                    <button type="button" class="primary" [disabled]="saving() || f.drafting"
+                            (click)="acceptDraft(r, r.draft_owner, proposalText(r))">Accept bullet and update résumé</button>
                   }
                   <button type="button" class="secondary" [disabled]="saving() || f.drafting || f.confirmed"
-                          (click)="write(r, true, r.draft_owner ?? undefined)">Rewrite bullet</button>
+                          (click)="write(r, true, r.draft_owner ?? undefined)">{{ r.review_text ? 'Rewrite bullet' : 'Suggest a bullet' }}</button>
                   <button type="button" class="link-btn" (click)="toggleDirect(r)">
                     {{ f.showDirect ? 'Hide direct experience' : r.review_text ? 'Review proposed bullet' : 'Add direct experience' }}</button>
                   <button type="button" class="link-btn" [disabled]="saving()" (click)="dismiss(r)">Dismiss</button>
@@ -74,19 +74,23 @@ interface GapForm extends GapEdit { drafting: boolean; failed: string; validatio
                   @for (name of owners(); track name) { <option [value]="name">{{ name }}</option> }
                 </select>
               </label>
-              <label>{{ r.draft_is_example ? 'Draft to complete with your details' : r.draft_text && !r.draft_is_related ? 'Suggested bullet' : 'What you did with ' + r.skill }}
+              <label>{{ f.text ? 'Bullet for ' + r.skill : 'Your bullet (optional)' }}
                 <textarea rows="3" maxlength="600" [ngModel]="f.text" (ngModelChange)="edit(r.id, { text: $event })"
                           [disabled]="saving()" [attr.aria-invalid]="f.validation ? 'true' : null"></textarea>
               </label>
               @if (f.validation) { <p class="small warn-text" role="alert">{{ f.validation }}</p> }
-              @if (!r.draft_is_related && r.draft_note && (r.draft_is_example || ((r.draft_owner ?? '') === f.owner && r.draft_text === f.text))) {
+              @if (!r.draft_is_related && r.draft_note && (r.draft_owner ?? '') === f.owner && r.draft_text === f.text) {
                 <p class="small muted">Why here: {{ r.draft_note }}</p>
               }
               <label class="small"><input type="checkbox" role="switch" [ngModel]="f.confirmed" (ngModelChange)="markConfirmed(r.id, $event)"
                   [disabled]="saving() || !canConfirm(f)"> I did this work. Include this bullet in the next résumé.</label>
+              @if (canConfirm(f) && (r.draft_text === f.text || proposalText(r) === f.text)) {
+                <button type="button" class="primary" [disabled]="saving() || f.drafting"
+                        (click)="acceptDraft(r, f.owner, f.text)">Accept bullet and update résumé</button>
+              }
               @if (!r.draft_is_related) { <div class="actions">
                 <button type="button" class="secondary" [disabled]="saving() || f.drafting || f.confirmed" (click)="write(r, true, f.owner)">
-                  {{ r.draft_text && !r.draft_is_example && r.draft_owner === f.owner ? 'Rewrite bullet' : 'Suggest a bullet' }}</button>
+                  {{ r.draft_text && r.draft_owner === f.owner ? 'Rewrite bullet' : 'Suggest a bullet' }}</button>
                 <button type="button" class="link-btn" [disabled]="saving()" (click)="dismiss(r)">Dismiss</button>
               </div> }
               }
@@ -165,7 +169,7 @@ export class GapReviewPanel {
       if (!current() || this.jobId() !== jobId) break;
       const form = this.forms()[r.id];
       if (!r.draft_text && !form?.text) await this.write(r, false, form?.owner);
-      else if (r.draft_text && !r.record_id) await this.stage(r.id);
+      else if (r.draft_text && !r.draft_is_related && !r.record_id) await this.stage(r.id);
     }
   }
 
@@ -209,16 +213,17 @@ export class GapReviewPanel {
     const started = this.forms()[r.id];
     try {
       const d = await this.api.draftGap(r.id, again, owner);
-      this.suggestions.update(rows => rows.map(x => x.id === r.id ? { ...x, ...d, draft_is_example: !!d.draft_is_example } : x));
+      const updated = { ...r, ...d, review_text: d.review_text ?? (d.record_id && d.record_id === r.record_id ? r.review_text : null) };
+      this.suggestions.update(rows => rows.map(x => x.id === r.id ? updated : x));
       if (this.forms()[r.id] === started) {
-        const refreshed = original.text === this.proposalText(r) ? this.proposalText(d) : '';
+        const refreshed = original.text === this.proposalText(r) ? this.proposalText(updated) : '';
         this.patch(r.id, { drafting: false, owner: d.draft_is_related ? original.owner : d.draft_owner ?? original.owner,
           text: d.draft_is_related ? refreshed || original.text : d.draft_text ?? original.text, validation: '' });
         if (this.savedEdits()[r.id]) this.storeEdits(r.id);
       } else {
         this.patch(r.id, { drafting: false });
       }
-      if (d.draft_owner && d.draft_text && !d.draft_is_example && !d.record_id) await this.stage(r.id);
+      if (d.draft_owner && d.draft_text && !d.record_id && !d.draft_is_related) await this.stage(r.id);
     } catch (e) {
       this.patch(r.id, { drafting: false, failed: (e as ApiError).message });
     }
@@ -232,17 +237,22 @@ export class GapReviewPanel {
     this.patch(row.id, { showDirect: !f.showDirect, owner: f.owner || row.draft_owner || '', text });
   }
 
-  private proposalText(row?: GapSuggestion) {
+  protected proposalText(row?: GapSuggestion) {
     return row?.review_text?.replace(/^\s*if confirmed:\s*/i, '') ?? '';
   }
 
-  protected async saveForReview(row: GapSuggestion) {
+  protected async acceptDraft(row: GapSuggestion, owner: string | null | undefined, text: string) {
+    if (!owner || !this.canConfirm({ owner, text })) return;
     this.saving.set(true);
     this.message.set('');
     try {
-      const id = await this.stage(row.id);
-      if (id) this.message.set(`Saved ${id} in your Experience Bank for review.`);
-    }
+      const result = await this.api.confirmGap(row.id, owner, text.trim());
+      this.message.set(`Saved ${result.record_id} to your Experience Bank. A new résumé has been requested.`);
+      this.latestApp.set(result.application_id);
+      this.storeEdits(undefined, [row.id]);
+      this.suggestions.update(rows => rows.filter(x => x.id !== row.id));
+      this.changed.emit();
+    } catch (error) { this.message.set((error as ApiError).message); }
     finally { this.saving.set(false); }
   }
 
@@ -284,7 +294,7 @@ export class GapReviewPanel {
     const original = this.suggestions().find(row => row.id === id);
     const text = this.forms()[id]?.text;
     const proposed = this.proposalText(original);
-    if (changes.owner !== undefined && !original?.draft_is_example && original?.draft_owner !== changes.owner &&
+    if (changes.owner !== undefined && original?.draft_owner !== changes.owner &&
         (original?.draft_text === text || proposed === text)) {
       changes = { ...changes, text: '' };
     }
@@ -297,8 +307,9 @@ export class GapReviewPanel {
     this.storeEdits(id);
   }
 
-  protected canConfirm(form: GapForm) {
-    return !!form.owner && form.text.trim().length >= 10 && !/[\[\]]|^\s*if confirmed:/i.test(form.text);
+  protected canConfirm(form: Pick<GapForm, 'owner' | 'text'>) {
+    return !!form.owner && form.text.trim().length >= 10 &&
+      !/[\[\]{}]|<[^>]+>|^\s*if confirmed:|\b(?:TODO|TBD|insert here|if you used|describe how|example if true|draft only if true)\b/i.test(form.text);
   }
 
   /** The lines you ticked as true (only those still on the list). */

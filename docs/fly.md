@@ -6,9 +6,9 @@ Friends can use the same server: each gets an invite, their own account and thei
 
 ## What works there
 
-Everything except filling employer portals: finding and saving jobs, the match and gap review, tailored
-résumés and cover letters (PDF), the experience bank, and tracking. Portal filling needs a visible browser,
-so it stays in the app on your computer (`JOB_AGENT_AUTO_APPLY=off` on the server).
+You can find and save jobs, review skill matches and gaps, generate tailored résumés and cover letters,
+and use the experience bank and application tracker. Employer portal filling and Gmail connection setup
+use the app running locally on your computer (`JOB_AGENT_AUTO_APPLY=off` on the server).
 
 There is no local AI on the server: each person adds their own Claude or OpenAI key under
 **Profile → AI provider**, so their generations are billed to them.
@@ -28,8 +28,9 @@ fly ssh console -C "python -m app.accounts invite me"   # your first invite code
 Open `https://<name>.fly.dev/login?invite=<code>`, create your account (with the username you set as admin),
 then add your Claude key under Profile → AI provider.
 
-To bring your existing data from your Mac instead, copy `data/accounts.db` and `data/users/` to the server's
-`/app/data` (stop the app on your Mac first) and sign in with your usual username and password.
+To bring your existing data from your Mac, stop the app and copy `data/accounts.db` and the workspace
+databases at `data/users/*/job_agent.db` into the same paths under `/app/data` on the server. Sign in
+with your usual username and password. Keep your Gmail credential and connection JSON files on the Mac.
 
 ## On your phone
 

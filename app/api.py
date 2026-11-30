@@ -8,7 +8,8 @@ never touch your real data.
 
 """
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -20,12 +21,12 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")   # the home-scr
 
 import sqlite3
 
-from app import auth, auto_apply, database, observability
+from app import auth, auto_apply, database, gmail, observability
 from app.config import PROJECT_ROOT, get_db_path
 from app.errors import ConflictError, NotFoundError
 from app.llm import LLMClient, LLMOutputError, LLMUnavailableError, OllamaClient
 from app import importers
-from app.routers import ai, applications, documents, gaps, importing, jobs, profile, search, submission
+from app.routers import ai, applications, documents, gaps, gmail as gmail_router, importing, jobs, profile, search, submission
 
 DESCRIPTION = """
 Personal job application agent. AI features use a free local Ollama model.
@@ -55,9 +56,13 @@ def create_app(db_path: Path | None = None, llm: LLMClient | None = None, fetch=
 
     @asynccontextmanager
     async def lifespan(app):
+        gmail_worker = asyncio.create_task(app.state.gmail.run())
         try:
             yield
         finally:
+            gmail_worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await gmail_worker
             workers.close()
 
     app = FastAPI(title="Job Application Agent", version=VERSION, description=DESCRIPTION, lifespan=lifespan)
@@ -65,6 +70,7 @@ def create_app(db_path: Path | None = None, llm: LLMClient | None = None, fetch=
     app.state.local_browser = local_browser
     app.state.test_career_browser = career_browser_factory is not None
     app.state.db_path = db_path
+    app.state.gmail = gmail.GmailSync(db_path, accounts)
     app.state.llm = llm or OllamaClient.from_env()  # tests pass a fake client
     app.state.fetch = fetch or importers.http_fetch  # tests pass a fake fetcher (no network)
     from app import page_reader
@@ -169,6 +175,7 @@ def create_app(db_path: Path | None = None, llm: LLMClient | None = None, fetch=
     app.include_router(importing.router)
     app.include_router(submission.router)
     app.include_router(search.router)
+    app.include_router(gmail_router.router)
 
     # Order matters: the middleware added LAST runs FIRST, so logging wraps sign-in and sees every 401.
     if accounts:

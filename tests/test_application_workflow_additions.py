@@ -268,8 +268,13 @@ def test_a_gap_draft_that_keeps_failing_is_not_saved(client, profile_data, make_
     client.put("/profile", json=profile_data).raise_for_status()
     job = make_job(title="SDET", description="- Cypress", required_skills=["Cypress"], preferred_skills=[])
     gap = client.get("/experience-gaps", params={"job_id": job["id"]}).json()[0]
-    fake_llm.answer = {"owner": "Nowhere", "text": "Led the [team].", "based_on": [], "why": ""}
-    assert client.post(f"/experience-gaps/{gap['id']}/draft").status_code >= 400
+    owner = profile_data["experience"][0]["company"]
+    fake_llm.answer = {"owner": owner, "text": "Tested Cypress on {workflow} to verify [result] and detect regressions before releases.",
+                       "based_on": [], "why": ""}
+    rejected = client.post(f"/experience-gaps/{gap['id']}/draft", params={"again": "true", "owner": owner})
+    assert rejected.status_code == 502
+    assert "complete bullet" in rejected.json()["detail"]
+    assert "no placeholders" in fake_llm.calls[-1]["user"]
     assert client.get("/experience-gaps", params={"job_id": job["id"]}).json()[0]["draft_text"] is None
 
 

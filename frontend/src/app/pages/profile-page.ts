@@ -9,6 +9,7 @@ import { BankPanel } from './bank-panel';
 import { ProviderBenchmarkPanel } from './provider-benchmark-panel';
 import { AiProviderPanel } from './ai-provider-panel';
 import { InvitesPanel } from './invites-panel';
+import { GmailPanel } from './gmail-panel';
 
 /**
  * Your profile. New users start here: upload a resume, check what was read, save. Everything comes from your own
@@ -16,7 +17,7 @@ import { InvitesPanel } from './invites-panel';
  */
 @Component({
   selector: 'app-profile-page',
-  imports: [FormsModule, MsgBox, BankPanel, AiProviderPanel, ProviderBenchmarkPanel, InvitesPanel],
+  imports: [FormsModule, MsgBox, BankPanel, AiProviderPanel, ProviderBenchmarkPanel, InvitesPanel, GmailPanel],
   template: `
     <div class="card" data-testid="resume-upload">
       @if (setup() && !hasProfile()) {
@@ -122,6 +123,7 @@ import { InvitesPanel } from './invites-panel';
       </div>
     }
     @if (!setup()) {
+    <app-gmail-panel />
     <app-ai-provider-panel />
     @if (admin()) { <app-invites-panel /> }
     <app-provider-benchmark-panel />

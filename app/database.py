@@ -126,6 +126,13 @@ CREATE TABLE IF NOT EXISTS application_portal_links (
     url TEXT NOT NULL
 );
 
+-- Gmail message IDs are mailbox-specific. Record each match with its status change in one transaction.
+CREATE TABLE IF NOT EXISTS gmail_confirmation_receipts (
+    mailbox TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    PRIMARY KEY (mailbox, message_id)
+);
+
 CREATE TABLE IF NOT EXISTS saved_searches (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,

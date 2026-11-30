@@ -251,7 +251,8 @@ def list_applications(conn: sqlite3.Connection, status: ApplicationStatus | None
     return [_row_to_application(conn, r) for r in rows]
 
 
-def update_application(conn: sqlite3.Connection, application_id: int, patch: ApplicationUpdate) -> ApplicationOut:
+def update_application(conn: sqlite3.Connection, application_id: int, patch: ApplicationUpdate,
+                       *, commit: bool = True) -> ApplicationOut:
     current = get_application(conn, application_id)
 
     new_status = patch.status or current.status
@@ -296,7 +297,8 @@ def update_application(conn: sqlite3.Connection, application_id: int, patch: App
     )
     if new_status is not current.status:
         _record_event(conn, application_id, current.status.value, new_status.value, patch.event_note, now)
-    conn.commit()
+    if commit:
+        conn.commit()
     return get_application(conn, application_id)
 
 

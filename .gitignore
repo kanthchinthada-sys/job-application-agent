@@ -10,6 +10,8 @@ __pycache__/
 data/
 *.db
 *.sqlite3
+*.gmail-connection.json
+gmail-client.json
 
 # Secrets: passwords and settings
 .env

@@ -271,9 +271,8 @@ def confirm(conn, suggestion_id: int, owner_name: str, text: str, in_transaction
         if row["state"] != "pending":
             raise ConflictError("That technical gap has already been dismissed.")
         skill = row["skill"]
-        if (text == row["example"] or bank.is_review_draft(text) or "[" in text or "]" in text
-                or re.search(r"\b(if you used|describe how|example if true|draft only if true)\b", text, re.IGNORECASE)):
-            raise ConflictError("Replace the example and fill in any placeholders with your own work.")
+        if text == row["example"] or bank.is_review_draft(text) or _INCOMPLETE_BULLET.search(text):
+            raise ConflictError("Confirm a complete bullet that describes your own work.")
         if not technical_requirements.supports(text, technical_requirements.options(skill)):
             raise ConflictError(f"Mention {skill} or a recognized equivalent in the bullet and describe what you did with it.")
         profile = Profile.model_validate(repository.get_profile(conn).model_dump(exclude={"updated_at"}))
@@ -398,11 +397,12 @@ Rules:
 - Use the posting only to identify the skill. Do not infer use of a specific product or protocol from related work,
   move work between employers and personal projects, or describe evaluation or testing as building or training models.
 - Prefer documented employment evidence, starting with the most recent matching employer, before project evidence.
-- If a numbered record shows a genuinely transferable activity, set related=true and write the bullet using only
-  documented work. Leave out the requested skill name. Cite the numbered record from the same employer or project.
+- If a saved résumé or experience-bank record shows a genuinely transferable activity, set related=true and
+  write the bullet using only documented work. Leave out the requested skill name and cite the record's ID.
 - For a related result, review_bullet is a separate conditional example beginning 'If confirmed:' with the requested
-  skill. Keep it a narrow proposal for private review, and add no unsupported named services, metrics or results.
-  For a direct result or no evidence, leave review_bullet empty.
+  skill. When the skill could fit the documented activity, write a finished bullet the candidate can accept as-is
+  if true. Keep the same employer and workflow. Add no unsupported named services, metrics or results. For a direct
+  result or no evidence, leave review_bullet empty. Never output placeholders, questions, or instructions to edit.
 - If there is no useful evidence, return empty owner and text, an empty based_on list, and a short why.
 - owner must be exactly one of the listed names; based_on lists the record IDs the bullet builds on.
 - why: one short sentence saying why this employer or project fits.
@@ -445,11 +445,13 @@ def _candidates(profile, job, row, owner: str | None = None) -> list[dict]:
     for e in profile.experience:
         owners.setdefault(e.company, {"name": e.company, "kind": "experience", "role": e.title,
                                       "dates": f"{e.start_date} to {e.end_date or 'present'}", "lines": []})
-        owners[e.company]["lines"] += [(None, h) for h in e.highlights]
+        lines = owners[e.company]["lines"]
+        lines.extend((f"PROFILE_{i}", h) for i, h in enumerate(e.highlights, len(lines) + 1))
     for p in profile.projects:
         owners.setdefault(p.name, {"name": p.name, "kind": "project", "role": "personal project", "dates": "",
-                                   "lines": [(None, p.description)]})
-        owners[p.name]["lines"] += [(None, h) for h in p.highlights]
+                                   "lines": [("PROFILE_1", p.description)]})
+        lines = owners[p.name]["lines"]
+        lines.extend((f"PROFILE_{i}", h) for i, h in enumerate(p.highlights, len(lines) + 1))
     for r in bank.verified(profile):
         if r.owner in owners and not r.caveat:
             owners[r.owner]["lines"].append((r.id, r.text))
@@ -475,9 +477,13 @@ _GENERIC_OPENER = re.compile(
     r"^(?:(?:I|We)\b|(?:used|utilized|leveraged|employed|applied|worked with|"
     r"gained experience with|had experience with|was responsible for)\b)", re.IGNORECASE)
 _OPENER_FEEDBACK = "Lead with the contribution to a specific system or workflow and weave the skill into that work."
-_DRAFT_NARRATION = re.compile(r"\b(?:(?:the|previously) documented|source (?:notes|records)|"
+_DRAFT_NARRATION = re.compile(r"\b(?:(?:according to|as noted in) (?:the )?(?:saved |source )?(?:notes|records)|"
                               r"(?:in|within) (?:that|this) (?:\w+ )?workflow)\b", re.I)
 _REVIEW_HEDGE = re.compile(r"\b(?:as a possible|possibly|potentially|if applicable|where applicable)\b", re.I)
+_INCOMPLETE_BULLET = re.compile(
+    r"[\[\]{}]|<[^>]+>|\b(?:TODO|TBD|insert here|if you used|describe how|example if true|draft only if true)\b",
+    re.I,
+)
 
 
 def _draft_problems(text: str, skill: str, label: str) -> list[str]:
@@ -490,7 +496,7 @@ def _draft_problems(text: str, skill: str, label: str) -> list[str]:
         problems.append("It must not contain numbers or amounts.")
     if claims.LEADERSHIP.search(text):
         problems.append("It must not claim leadership (led, managed, mentored).")
-    if "[" in text or "]" in text:
+    if _INCOMPLETE_BULLET.search(text):
         problems.append("It must be a finished sentence with no placeholders.")
     if _GENERIC_OPENER.match(text):
         problems.append(_OPENER_FEEDBACK)
@@ -655,7 +661,7 @@ def _stage_generated_review(conn, llm, draft, proposal, *, rewrite=False):
 def _related_problems(text, support, profile, job, terms):
     from app import resume_writer
     problems = resume_writer._bullet_problems(text, support, profile, job, [])
-    if len(text.split()) < 8 or "[" in text or "]" in text or _names_target(text, terms):
+    if len(text.split()) < 8 or _INCOMPLETE_BULLET.search(text) or _names_target(text, terms):
         problems.append("Use a finished bullet without placeholders or the target skill name.")
     return problems
 
@@ -671,8 +677,11 @@ def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, re
     for candidate in candidates:
         employer = (2 if candidate["name"] == latest else 1) if candidate["kind"] == "experience" else 0
         for record_id, text in candidate["lines"]:
-            if len(text) <= 600 and not _names_target(text, terms) and (strength := technical_requirements.related_strength(text, terms)):
-                sources.append((employer, record_id not in reviewed, strength, bool(record_id), candidate["name"], text))
+            if len(text) > 600 or _INCOMPLETE_BULLET.search(text) or _names_target(text, terms):
+                continue
+            if strength := technical_requirements.related_strength(text, terms):
+                sources.append((employer, record_id not in reviewed, strength,
+                                not record_id.startswith("PROFILE_"), candidate["name"], text))
     if not sources:
         return None
     sources.sort(key=lambda item: item[:4], reverse=True)
@@ -692,6 +701,8 @@ def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, re
         try:
             result = metrics.call(llm, "related technical experience bullet", system, prompt + retry, schema)
         except (LLMOutputError, LLMUnavailableError):
+            if rewrite:
+                raise
             break
         proposed = " ".join(str(result.get("text") or "").split())
         problems = _related_problems(proposed, support, profile, job, terms)
@@ -699,8 +710,11 @@ def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, re
             text = proposed
             candidate = " ".join(str(result.get("review_bullet") or "").split())
             if not candidate:
-                break
-            problems = _review_problems(candidate, row["skill"], text, profile, job)
+                if not rewrite:
+                    break
+                problems = ["If the requested skill fits the documented work, return a complete review_bullet."]
+            else:
+                problems = _review_problems(candidate, row["skill"], text, profile, job)
             if not problems:
                 proposal = candidate
                 break
@@ -715,12 +729,13 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
     """The AI's line for this gap (written once and kept; again=True writes a new one)."""
     from app import metrics, repository
     from app.errors import ConflictError, NotFoundError
-    from app.llm import LLMOutputError, LLMUnavailableError
+    from app.llm import LLMOutputError
     _columns(conn)
     row = conn.execute("SELECT * FROM gap_suggestions WHERE id=? AND state='pending'", (suggestion_id,)).fetchone()
     if not row:
         raise NotFoundError("That technical gap is no longer on your review list.")
-    if row["draft_text"] and not again and (not owner or owner.casefold() == (row["draft_owner"] or "").casefold()):
+    if (row["draft_text"] and not _INCOMPLETE_BULLET.search(row["draft_text"]) and not again
+            and (not owner or owner.casefold() == (row["draft_owner"] or "").casefold())):
         return dict(row)
     job = repository.get_job(conn, row["job_id"])
     profile = repository.get_profile(conn)
@@ -731,21 +746,6 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
         raise LLMOutputError("Add an employer or project to your profile first.")
     label = _label(_key(row["skill"]), job, row["requirement"], heading=False)    # as the posting writes it
     terms = technical_requirements.options(row["skill"])
-
-    def starter() -> dict:
-        selected = candidates[0]
-        known = next((t for _, t in selected["lines"] if len(t) <= 600 and technical_requirements.supports(t, terms)), None)
-        if known:
-            return {**dict(row), "draft_owner": selected["name"], "draft_text": known, "draft_is_related": False,
-                    "draft_note": "This bullet comes from your saved work at the selected employer or project."}
-        related = next((t for _, t in selected["lines"] if technical_requirements.relates(t, terms)), None)
-        note = "Fill in the brackets and choose where you did this work."
-        if related:
-            note += f" Related work at {selected['name']}: {related}"
-        return {**dict(row), "draft_owner": selected["name"] if owner else None,
-                "draft_text": row["example"].removeprefix("Draft only if true: "), "draft_is_example": True,
-                "draft_is_related": False,
-                "draft_note": note}
 
     direct = any(technical_requirements.supports(text, terms) for o in candidates for _, text in o["lines"])
     if not direct:
@@ -763,19 +763,12 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
     records = {o["name"]: {rid: text for rid, text in o["lines"] if rid} for o in candidates}
     note = ""
     for _ in range(2):
-        try:
-            answer = metrics.call(llm, "technical gap draft", _DRAFT_SYSTEM, prompt + note, _DRAFT_SCHEMA)
-        except (LLMOutputError, LLMUnavailableError):
-            if owner:
-                return starter()
-            raise
+        answer = metrics.call(llm, "technical gap draft", _DRAFT_SYSTEM, prompt + note, _DRAFT_SCHEMA)
         text = " ".join(str(answer.get("text") or "").split()).strip()
         drafted_owner = names.get(str(answer.get("owner") or "").casefold().strip())
         if not text and not drafted_owner:
-            if owner:
-                return starter()
-            raise LLMOutputError(f"Your saved experience does not support a bullet for {label} yet. If you used it, "
-                                 "describe your work below.")
+            raise LLMOutputError(f"Your saved experience does not support a bullet for {label} yet. "
+                                 "Add relevant work in Profile, or try a different employer.")
         why = " ".join(str(answer.get("why") or "").split())[:300]
         related = answer.get("related") is True
         if related:
@@ -798,6 +791,4 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
             saved = _store_draft(conn, row, drafted_owner, text, why or None, related=related)
             return _stage_generated_review(conn, llm, saved, proposal, rewrite=again)
         note = f"\n\nYOUR LAST ANSWER: {text}\nFIX: {' '.join(problems)}"
-    if owner:
-        return starter()
-    raise LLMOutputError(f"The AI could not write a usable line for {label}. Try again, or write it yourself.")
+    raise LLMOutputError(f"The AI could not write a complete bullet for {label}. Try Suggest a bullet again.")

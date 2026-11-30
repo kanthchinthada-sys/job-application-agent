@@ -6,7 +6,8 @@ import {
   AIMatchReport, AiSettings, AiStatus, Application, BankImportReport, BankRecord, RecordStatus, BoardSearch, Doc, ExtractedSkills, Handoff, Health, ImportedJob, Job, MatchReport,
   NewJob, QuickAdd, ResumeImport, CountryOption, SearchResult, FoundJob, PrepareFoundResult, ApifyRun, ApifySettings, Preparation, Me, Requirements,
   Activity, IntakeStatus, GapSuggestion, VerifiedGapEvidence, SearchFilters, SearchPreset, InterviewPrep, SectionEdit, SectionReview, BenchmarkResult,
-  TechnicalCoverage, EvidencePreview, ResumePdfCheck, AutoApplySetup, AutoApplyRun, AutoApplyApproval, AutoApplyScreening, Invite } from './models';
+  TechnicalCoverage, EvidencePreview, ResumePdfCheck, AutoApplySetup, AutoApplyRun, AutoApplyApproval, AutoApplyScreening,
+  Invite, GmailCheck, GmailConnection } from './models';
 
 /** An error from the backend, with its readable message (FastAPI's "detail"). */
 export class ApiError extends Error {
@@ -51,6 +52,10 @@ export class Api {
   invites() { return this.call(this.http.get<{ invite_only: boolean; invites: Invite[] }>('/auth/invites')); }
   createInvite(note: string) { return this.call(this.http.post<{ code: string; link: string }>('/auth/invites', { note })); }
   revokeInvite(id: number) { return this.call(this.http.delete(`/auth/invites/${id}`)); }
+  gmailStatus() { return this.call(this.http.get<GmailConnection>('/integrations/gmail')); }
+  gmailConnect() { return this.call(this.http.post<{ authorization_url: string }>('/integrations/gmail/connect', {})); }
+  gmailCheck() { return this.call(this.http.post<GmailCheck>('/integrations/gmail/check', {})); }
+  gmailDisconnect() { return this.call(this.http.post('/integrations/gmail/disconnect', {})); }
   claimLocalData(setupCode: string) {
     return this.call(this.http.post<Record<string, unknown>>('/auth/claim-local-data', { setup_code: setupCode }));
   }

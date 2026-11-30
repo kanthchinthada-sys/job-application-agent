@@ -231,7 +231,7 @@ export interface Activity { application_id: number; notes: string; notes_saved_a
 export interface GapSuggestion {
   id: number; job_id: number; job_title: string; job_company: string;
   skill: string; requirement: string; owner_hint: string | null; example: string;
-  draft_owner?: string | null; draft_text?: string | null; draft_note?: string | null; draft_is_example?: boolean;
+  draft_owner?: string | null; draft_text?: string | null; draft_note?: string | null;
   draft_is_related?: boolean;
   record_id?: string | null;
   review_text?: string | null;
@@ -356,4 +356,18 @@ export interface AutoApplyApproval {
   answers: Record<string, string>;
   screening_answers?: Record<string, string>;
   reviewed_in_browser: boolean;
+}
+
+export interface GmailCheck {
+  at: string;
+  checked: number;
+  confirmed: number;
+  ambiguous: number;
+  error: string | null;
+}
+
+export interface GmailConnection {
+  configured: boolean;
+  email: string | null;
+  last_check: GmailCheck | null;
 }

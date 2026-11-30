@@ -444,8 +444,8 @@ def test_technical_gap_review_generates_a_new_resume(ui: Page):
     with ui.expect_request("**/experience-gaps/*/draft"):
         ui.goto(f"/ui/#/applications/{aid}?tab=match")
     panel = ui.get_by_test_id("gap-review")
-    expect(panel.get_by_test_id("gap-example")).to_contain_text("Cypress")
     expect(panel.get_by_role("textbox")).to_be_visible()
+    expect(panel.get_by_role("textbox")).to_have_value("")
     expect(panel.get_by_test_id("gap-drafting")).to_be_visible()
     drafts.pop().continue_()
     # the AI writes the line at the best-fitting employer; nothing to type
@@ -526,21 +526,32 @@ def test_gap_review_validates_the_whole_batch_and_generates_only_once(ui: Page):
     assert sum(r["id"].startswith("GAP") for r in ui.request.get("/profile").json()["experience_bank"]) == 7
 
 
-def test_suggest_a_bullet_uses_the_selected_employer_with_empty_text(ui: Page):
+def test_suggest_a_bullet_and_accept_without_typing(ui: Page):
     save_profile(ui)
     job = ui.request.post("/jobs", data={"title": "SDET", "company": "Example Shop (fictional)",
-        "description": "Required qualifications:\n- Datadog", "required_skills": ["Datadog"]}).json()
+        "description": "Required qualifications:\n- Cypress", "required_skills": ["Cypress"]}).json()
     aid = ui.request.post("/applications", data={"job_id": job["id"]}).json()["id"]
-    ui.route(re.compile(r"/experience-gaps/\d+/draft$"), lambda r: r.fulfill(status=502, json={"detail": "No draft available."}))
+    assert ui.request.post(f"/applications/{aid}/drafts", data={"kind": "resume"}).ok
+    ui.route(re.compile(r"/experience-gaps/\d+/draft$"), lambda r: r.fulfill(
+        status=502, json={"detail": "No draft available."}))
     ui.goto(f"/ui/#/applications/{aid}?tab=match")
     panel = ui.get_by_test_id("gap-review")
-    panel.get_by_label("Employer or project").select_option("Example Corp (fictional)")
+    expect(panel).to_contain_text("No draft available.")
+    expect(panel.get_by_label("Employer or project")).to_have_value("")
     expect(panel.get_by_role("textbox")).to_have_value("")
-    with ui.expect_request(re.compile(r"/experience-gaps/\d+/draft\?.*owner=")):
-        panel.get_by_role("button", name="Suggest a bullet").click()
-    expect(panel.get_by_role("textbox")).to_have_value(re.compile(r"^Used Datadog to \["))
+    panel.get_by_role("button", name="Suggest a bullet").click()
+    expect(panel.get_by_role("textbox")).to_have_value(re.compile(r"^Built Cypress tests for the checkout flow"))
     expect(panel.get_by_label("Employer or project")).to_have_value("Example Corp (fictional)")
-    expect(panel.get_by_role("switch")).to_be_disabled()
+    text = panel.get_by_role("textbox").input_value()
+    expect(panel.get_by_role("switch")).not_to_be_checked()
+    panel.get_by_role("button", name="Accept bullet and update résumé").click()
+    expect(panel.get_by_test_id("gap-result")).to_contain_text("A new résumé has been requested")
+    bank = ui.request.get("/profile").json()["experience_bank"]
+    assert any(r["status"] == "verified" and r["text"] == text for r in bank)
+    panel.get_by_role("link", name="Open application and check resume progress").click()
+    expect(ui.get_by_test_id("status-resume")).to_contain_text("v2", timeout=30_000)
+    docs = ui.request.get(f"/applications/{aid}/documents").json()
+    assert text in next(doc["content"] for doc in docs if doc["kind"] == "resume")
 
 
 def test_related_bullet_is_visible_without_having_to_fill_a_draft(ui: Page):
@@ -566,6 +577,10 @@ def test_related_bullet_is_visible_without_having_to_fill_a_draft(ui: Page):
     panel.get_by_role("button", name="Review proposed bullet").click()
     expect(panel.get_by_role("textbox")).to_have_value(re.compile(r"^Tested Salesforce"))
     expect(panel.get_by_role("switch")).not_to_be_checked()
+    panel.get_by_role("button", name="Accept bullet and update résumé").click()
+    expect(panel.get_by_test_id("gap-result")).to_contain_text("A new résumé has been requested")
+    bank = ui.request.get("/profile").json()["experience_bank"]
+    assert any(r["status"] == "verified" and r["text"].startswith("Tested Salesforce") for r in bank)
 
 
 def test_tracking_activity_retries_and_opens_its_document_version(ui: Page):

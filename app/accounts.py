@@ -36,6 +36,7 @@ SESSION_DAYS = 14
 MAX_FAILURES = 5
 LOCKOUT_SECONDS = 60
 OPEN_PATHS = {"/login", "/auth/login", "/auth/register", "/health", "/health/live",
+              "/integrations/gmail/callback",
               # the home-screen icon and app name, so a phone can add the app even from the sign-in page
               "/ui/manifest.webmanifest", "/ui/icons/icon-192.png", "/ui/icons/icon-512.png",
               "/ui/icons/apple-touch-icon.png", "/ui/favicon.ico"}

@@ -26,7 +26,7 @@ COOKIE = "job_agent_session"
 SESSION_HOURS = 12
 MAX_FAILURES = 5
 LOCKOUT_SECONDS = 60
-OPEN_PATHS = {"/login", "/logout", "/health", "/health/live"}
+OPEN_PATHS = {"/login", "/logout", "/health", "/health/live", "/integrations/gmail/callback"}
 
 
 class AuthState:

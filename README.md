@@ -13,7 +13,9 @@ Architecture: [docs/architecture.md](docs/architecture.md).
 
 ## Quick start
 
-Prerequisites: **Python 3.12+**, **Node.js 20+** (builds the screen once) and an AI for the writing: either your
+For a fresh setup or a guide to give Codex or Claude, see the [installation and handoff guide](docs/install-handoff.md).
+
+Prerequisites: **Python 3.12+**, **Node.js 24.15+ in the 24.x line** (builds the screen) and an AI for the writing: either your
 own **Claude** or **OpenAI** API key (added in the app, see below), or the free local model through
 [Ollama](https://ollama.com) with `ollama pull qwen3:8b`. Then one command:
 
@@ -22,7 +24,8 @@ own **Claude** or **OpenAI** API key (added in the app, see below), or the free 
 | macOS / Linux | `./start.sh` (on macOS you can also double-click `start.command`) |
 | Windows (PowerShell) | `powershell -ExecutionPolicy Bypass -File .\start.ps1` |
 
-The first run installs everything; later runs start in seconds. It prints the address to open:
+The first run installs project packages and builds the screen. The handoff guide covers installing the
+prerequisites and checking Playwright's Chromium. The launcher prints the address to open:
 **<http://127.0.0.1:8000/ui/>**. Signed out, you see **Sign in** and **Create account**; a new account lands on a
 short profile setup (upload a resume or paste your experience).
 
@@ -34,13 +37,14 @@ to your provider account. Without a key, the account uses the local Ollama model
 resume summary, Core Skills and bullets from your experience bank and a story-style cover letter, every line checked
 against your records; the local model prints your bank lines exactly as written.
 
-Manual start, any system:
+Manual start on macOS or Linux. See the handoff guide for the PowerShell commands.
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m playwright install chromium
 (cd frontend && npm ci && npm run build)
-uvicorn app.main:app                                     # then open http://127.0.0.1:8000/ui/
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 ### Accounts and your existing data
@@ -438,6 +442,26 @@ of them is there). Keywords nothing supports are reported as **gaps**, never add
 - Status rules: an application can't move backwards past a submission (e.g. `submitted_confirmed` →
   `preparing`), can only be `rejected` after a submission attempt, and `rejected` is final. Each application
   reports `allowed_next`; `submitted_confirmed` needs confirmation evidence.
+
+## Confirm applications from Gmail
+
+1. In your own Google Cloud project, enable the **Gmail API**. For a personal Gmail address, set up the
+   [Google Auth Platform in Personal mode](https://support.google.com/cloud/answer/15544987?hl=en)
+   so you can authorize your own account. Create a [Desktop OAuth client](https://developers.google.com/workspace/gmail/api/quickstart/python#authorize_credentials_for_a_desktop_application).
+2. Download its JSON file and save it as `data/gmail-client.json` in this project. Keep it local. If you
+   use a custom data directory or filename, set `GMAIL_OAUTH_CLIENT_FILE` in `.env` and restart the app.
+3. Open the app at `http://127.0.0.1:8000/ui/` (use your configured port), sign into your workspace,
+   and select **Profile → Gmail confirmations → Connect Gmail**. In Google's consent screen, select
+   the mailbox that receives your application confirmations and grant read-only access.
+4. Select **Check Gmail now** to run a check immediately. Subsequent checks run every five minutes while
+   the app is running. Look for **Submitted confirmed** and the Gmail evidence in the application history.
+
+The app looks back up to 30 days for common confirmation subjects and requires one match to the employer and
+role of a saved application. An email must arrive after the application was saved. You can still save evidence
+manually when the email omits the role or could refer to more than one application. The app records the subject,
+sender domain, and received date. Email bodies are used locally for matching and are never stored or sent to
+an AI provider. **Disconnect Gmail** removes the local connection. To also remove the grant from Google,
+use [Google Account connections](https://myaccount.google.com/connections).
 
 ## Auto-apply from the local app
 

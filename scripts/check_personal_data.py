@@ -20,6 +20,9 @@ TERMS_FILE = ROOT / "private" / "personal_terms.txt"
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b")
 PHONE = re.compile(r"(?<![\w.])\+?1?[\s(.-]*\d{3}[\s).-]+\d{3}[\s.-]+\d{4}(?![\w])")
 ALLOWED_EMAIL = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com|anthropic\.com)$|^noreply@", re.IGNORECASE)
+# The public repository address is needed for setup. A private repo URL or a standalone username still counts.
+PUBLIC_REPO_URL = re.compile(re.escape("https://github.com/kanthchinthada-sys/job-application-agent")
+                             + r"(?:\.git)?(?=$|[\s/#)`\"])", re.IGNORECASE)
 SKIP = re.compile(r"(^|/)(package-lock\.json|.*\.(png|jpg|jpeg|gif|ico|pdf|woff2?|ttf|lock))$")
 
 
@@ -49,7 +52,7 @@ def main() -> int:
                 digits = re.sub(r"\D", "", m.group(0))
                 if "555" not in digits[-10:-4] and not re.fullmatch(r"(\d)\1+", digits[-7:]):
                     hits.append(f"{rel}:{n}: phone-like number {m.group(0).strip()}")
-            low = line.lower()
+            low = PUBLIC_REPO_URL.sub("", line).lower()
             for t in terms:
                 if re.search(rf"(?<![a-z0-9]){re.escape(t.lower())}(?![a-z0-9])", low):
                     hits.append(f"{rel}:{n}: personal term '{t}'")
