@@ -1,6 +1,7 @@
 """Two-page resumes: the page estimate, trimming order, minimums, and role-specific skill headings. FICTIONAL."""
 
 import json
+from functools import partial
 
 import pytest
 
@@ -99,3 +100,26 @@ def test_tailored_resume_reports_its_layout(client, fake_llm):
     fake_llm.answer = {"bullets": [], "sentences": []}
     doc = client.post(f"/applications/{app_id}/drafts", json={"kind": "resume"}).json()
     assert doc["review"]["layout"]["fits"] and doc["review"]["layout"]["estimated_pages"] <= 2
+
+
+@pytest.mark.parametrize("last_measurement", [(88.0, 2), None])
+def test_background_resume_keeps_review_when_using_browser_measurements(client, profile_data, make_job, fake_llm,
+                                                                       monkeypatch, last_measurement):
+    monkeypatch.setattr(layout, "fit_measured", partial(layout.fit_measured, measure=lambda _html: (91.0, 2)))
+    monkeypatch.setattr(layout, "browser_measure", lambda _html: last_measurement)
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job()
+    application = client.post("/applications", json={"job_id": job["id"]}).raise_for_status().json()
+    path = f"/applications/{application['id']}"
+    fake_llm.answer = {"bullets": [], "sentences": []}
+
+    client.post(f"{path}/prepare", json={"steps": ["resume"]}).raise_for_status()
+    client.app.state.preparer.wait()
+
+    status = client.get(f"{path}/prepare").raise_for_status().json()
+    assert status["state"] == "done", status["message"]
+    doc, = client.get(f"{path}/documents").raise_for_status().json()
+    assert doc["kind"] == "resume" and doc["version"] == 1
+    review = doc["review"]
+    assert review["layout"]["measured"] and review["layout"]["printed_pages"] == 2
+    assert isinstance(review["final_check"]["problems"], list)

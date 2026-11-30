@@ -1975,9 +1975,9 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     lap("line spacing fix (browser)")
     internal = sel.internal_names(profile) if plan is not None else {}
     from app import final_check
-    final = final_check.check_resume(resume, profile, job, plan.priorities if plan is not None else None,
-                                     render=lambda r: render_resume(r, job.title, job.company),
-                                     recent_ai_ids=plan.recent_ai_ids if plan else ())
+    final_review = final_check.check_resume(resume, profile, job, plan.priorities if plan is not None else None,
+                                            render=lambda r: render_resume(r, job.title, job.company),
+                                            recent_ai_ids=plan.recent_ai_ids if plan else ())
     if strict:
         page_fit = enforce_strict_layout(resume, saved_profile, job, plan.scores if plan else None, protect)
         source = resume.summary_source
@@ -1992,10 +1992,11 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     ats_after = resume_match.ats_report(resume_match.analyze(resume, saved_profile, saved_job))
     warnings += page_fit.pop("warnings", [])
     if not strict and page_fit.get("measured") and page_fit.get("printed_pages") is not None:
-        final = layout.browser_measure(render_resume(resume, job.title, job.company))   # after line fitting
-        if final is not None:
-            page_fit["printed_pages"] = final[1]
-            page_fit["fits"] = final[1] == page_fit["max_pages"]
+        measurement = layout.browser_measure(render_resume(resume, job.title, job.company))
+        if measurement is not None:
+            _, printed_pages = measurement
+            page_fit["printed_pages"] = printed_pages
+            page_fit["fits"] = printed_pages == page_fit["max_pages"]
     if not page_fit["fits"]:
         pages = page_fit.get("printed_pages")
         if pages is not None and pages < page_fit["max_pages"]:
@@ -2007,7 +2008,7 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     printed_skills = {s.lower(): group["name"] for group in resume.skill_groups for s in group["skills"]}
     skills_review = [{**entry, "line": printed_skills[entry["skill"].lower()]}
                      for entry in skills_review if entry["skill"].lower() in printed_skills]
-    warnings += [f"Final check: {p}" for p in final["problems"]]
+    warnings += [f"Final check: {p}" for p in final_review["problems"]]
     lap("final ATS + page check")
     review = {
         "method": METHOD,
@@ -2017,7 +2018,7 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
         "summary_checks": summary_checks,
         "core_skills": skills_review,             # per skill: the posting line it answers and the records showing it
         "core_skills_left_out": skills_left_out,  # skills the AI proposed that your profile doesn't back
-        "final_check": final,                     # what the last read fixed and what it found (app/final_check.py)
+        "final_check": final_review,              # what the last read fixed and what it found (app/final_check.py)
         # the shared evidence selection: the posting's main asks, the match and the records (also the letter's)
         "priorities": plan.priorities if plan is not None else [],
         # bullets on this resume that name internal systems a recruiter can't decode: reword them in your bank
