@@ -19,6 +19,7 @@ class ConfirmGap(StrictModel):
     owner: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=600)]
     confirmed: Literal[True]
+    related: bool = False
 
 
 @router.get("/experience-gaps")
@@ -54,7 +55,7 @@ def save_for_review(suggestion_id: int, request: Request, conn: Conn):
 
 @router.post("/experience-gaps/{suggestion_id}/confirm")
 def confirm_gap(suggestion_id: int, body: ConfirmGap, request: Request, conn: Conn):
-    record_id, application_id = gap_review.confirm(conn, suggestion_id, body.owner, body.text)
+    record_id, application_id = gap_review.confirm(conn, suggestion_id, body.owner, body.text, use_related=body.related)
     return {"record_id": record_id, "application_id": application_id,
             "preparation": preparer(request).refresh_resume(application_id)}
 

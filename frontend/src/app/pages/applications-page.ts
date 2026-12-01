@@ -15,6 +15,7 @@ export const STATUS_ORDER = ['preparing', 'ready_for_review', 'submitted_confirm
 @Component({
   selector: 'app-applications-page',
   imports: [FormsModule, DatePipe, RouterLink],
+  host: { '(window:focus)': 'refresh()' },
   template: `
     <div class="card">
       <h2>Applications</h2>
@@ -61,8 +62,14 @@ export const STATUS_ORDER = ['preparing', 'ready_for_review', 'submitted_confirm
               <tr>
                 <td><b>{{ a.job_title }}</b></td>
                 <td>{{ a.company }}</td>
-                <td><span class="badge" [class.ok]="['submitted_confirmed', 'interviewing', 'offer'].includes(a.status)"
-                          [class.warn]="a.status === 'submission_uncertain'">{{ pretty(a.status) }}</span></td>
+                <td>
+                  @if (a.duplicate_of_submitted_id; as submittedId) {
+                    <a [routerLink]="['/applications', submittedId]">Duplicate of submitted application</a>
+                  } @else {
+                    <span class="badge" [class.ok]="['submitted_confirmed', 'interviewing', 'offer'].includes(a.status)"
+                          [class.warn]="a.status === 'submission_uncertain'">{{ pretty(a.status) }}</span>
+                  }
+                </td>
                 <td class="small hide-narrow">
                   @for (d of a.documents_ready ?? []; track d) { <span class="badge ok">{{ d === 'resume' ? 'Resume ready' : 'Cover letter ready' }}</span> }
                   @if (!(a.documents_ready ?? []).length) { <span class="muted">No documents yet</span> }
@@ -82,6 +89,8 @@ export const STATUS_ORDER = ['preparing', 'ready_for_review', 'submitted_confirm
 export class ApplicationsPage implements OnInit, OnDestroy {
   private api = inject(Api);
   private router = inject(Router);
+  private clock?: ReturnType<typeof setInterval>;
+  private fetching = false;
   protected readonly state = inject(ApplicationsListState);
 
   protected readonly apps = signal<Application[] | null>(null);
@@ -94,8 +103,8 @@ export class ApplicationsPage implements OnInit, OnDestroy {
     (!!a.due_date && a.due_date <= this.todayDate || !!a.interview_at && a.interview_at >= this.nowIso || this.readyToSubmit(a)))
     .sort((a, b) => (a.due_date ?? a.interview_at ?? '9999').localeCompare(b.due_date ?? b.interview_at ?? '9999')));
   protected readyToSubmit(a: Application) {
-    return a.status === 'ready_for_review' ||
-      a.status === 'preparing' && ['resume', 'cover_letter'].every(kind => a.documents_ready?.includes(kind));
+    return !a.duplicate_of_submitted_id && (a.status === 'ready_for_review' ||
+      a.status === 'preparing' && ['resume', 'cover_letter'].every(kind => a.documents_ready?.includes(kind)));
   }
   protected readonly statuses = computed(() => {
     const used = new Set((this.apps() ?? []).map(a => a.status));
@@ -111,17 +120,29 @@ export class ApplicationsPage implements OnInit, OnDestroy {
   });
 
   async ngOnInit() {
-    try {
-      this.apps.set(await this.api.applications());
-    } catch (e) {
-      this.error.set((e as ApiError).message);
-      this.apps.set([]);
-    }
+    this.clock = setInterval(() => {
+      if (document.visibilityState === 'visible') void this.refresh();
+    }, 30_000);
+    await this.refresh();
     const y = this.state.scrollY;
     if (y) setTimeout(() => window.scrollTo(0, y));          // back from an application: where you were
   }
 
-  ngOnDestroy() { /* scroll is saved in open() */ }
+  protected async refresh() {
+    if (this.fetching) return;
+    this.fetching = true;
+    try {
+      this.apps.set(await this.api.applications());
+      this.error.set('');
+    } catch (e) {
+      this.error.set((e as ApiError).message);
+      if (this.apps() === null) this.apps.set([]);
+    } finally {
+      this.fetching = false;
+    }
+  }
+
+  ngOnDestroy() { clearInterval(this.clock); }
 
   open(id: number) {
     this.state.scrollY = window.scrollY;

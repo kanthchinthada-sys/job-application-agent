@@ -9,6 +9,7 @@ SQL injection.
 """
 
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime
 
@@ -207,6 +208,41 @@ _APP_SELECT = """
     LEFT JOIN application_details t ON t.application_id = a.id
 """
 
+_POSTINGS = """
+    SELECT a.id, a.status, a.submission_confirmation, j.title, j.company, j.location, j.description,
+           j.source_url, COALESCE(p.url, j.employer_apply_url) AS employer_url
+    FROM applications a JOIN jobs j ON j.id = a.job_id
+    LEFT JOIN application_portal_links p ON p.application_id = a.id
+"""
+
+
+def posting_description_key(description: str) -> str:
+    return " ".join(re.findall(r"\w+", description.casefold())).removeprefix("about the job ")
+
+
+def _submitted_duplicates(conn: sqlite3.Connection) -> dict[int, int]:
+    by_description = {}
+    pending = []
+    for row in conn.execute(_POSTINGS + " ORDER BY a.id DESC"):
+        description = posting_description_key(row["description"])
+        if len(description) < 100:
+            continue
+        key = (" ".join(row["company"].lower().split()), " ".join(row["title"].lower().split()), description)
+        location = " ".join((row["location"] or "").casefold().split())
+        urls = {row["source_url"], row["employer_url"]} - {None, ""}
+        if row["status"] in {"preparing", "ready_for_review"}:
+            pending.append((key, row["id"], location, urls))
+        elif row["status"] in {"submitted_confirmed", "interviewing", "offer", "rejected"} and row["submission_confirmation"]:
+            by_description.setdefault(key, []).append((row["id"], location, urls))
+    duplicates = {}
+    for key, app_id, location, urls in pending:
+        candidates = [submitted_id for submitted_id, submitted_location, submitted_urls in by_description.get(key, [])
+                      if (not location or not submitted_location or location == submitted_location)
+                      and (not urls or not submitted_urls or urls & submitted_urls)]
+        if len(candidates) == 1:
+            duplicates[app_id] = candidates[0]
+    return duplicates
+
 
 def _row_to_application(conn, row: sqlite3.Row) -> ApplicationOut:
     events = conn.execute(
@@ -248,7 +284,9 @@ def list_applications(conn: sqlite3.Connection, status: ApplicationStatus | None
         rows = conn.execute(_APP_SELECT + " ORDER BY a.id").fetchall()
     else:
         rows = conn.execute(_APP_SELECT + " WHERE a.status = ? ORDER BY a.id", (status.value,)).fetchall()
-    return [_row_to_application(conn, r) for r in rows]
+    duplicates = _submitted_duplicates(conn)
+    return [_row_to_application(conn, row).model_copy(update={"duplicate_of_submitted_id": duplicates.get(row["id"])})
+            for row in rows]
 
 
 def update_application(conn: sqlite3.Connection, application_id: int, patch: ApplicationUpdate,

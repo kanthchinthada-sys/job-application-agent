@@ -275,6 +275,34 @@ def test_the_ai_writes_the_gap_line_at_the_best_fitting_employer(client, profile
     assert any(r["text"] == d["draft_text"] for r in client.get("/profile").json()["experience_bank"])
 
 
+@pytest.mark.parametrize("skill", ["Scikit-Learn", "PyTorch"])
+def test_ml_gap_can_offer_and_use_a_related_bullet_without_claiming_the_tool(client, profile_data, make_job, fake_llm, skill):
+    owner = profile_data["projects"][0]["name"]
+    source = "Performed model evaluation on a labeled dataset to compare predictions with expected job classification labels."
+    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "project",
+                                      "text": source, "status": "verified"}]
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="ML Engineer", description=f"Required skills:\n- {skill}", required_skills=[skill], preferred_skills=[])
+    gap, = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()
+    fake_llm.answer = {"text": source, "review_bullet": ""}
+    url = f"/experience-gaps/{gap['id']}"
+    drafted = client.post(f"{url}/draft", params={"again": True}).raise_for_status().json()
+    assert len(fake_llm.calls) == 1
+    assert drafted["draft_is_related"] and drafted["draft_text"] == source and drafted["draft_owner"] == owner
+    body = {"owner": owner, "text": source, "confirmed": True, "related": True}
+    stale = client.post(f"{url}/confirm", json={**body, "text": f"Trained a model using {skill} for job classification."})
+    assert stale.status_code == 409
+    saved = client.post(f"{url}/confirm", json=body).raise_for_status().json()
+    client.app.state.preparer.wait()
+    assert saved["record_id"] == "EX01"
+    docs = client.get(f"/applications/{saved['application_id']}/documents").json()
+    assert any(source in doc["content"] for doc in docs if doc["kind"] == "resume")
+    assert client.get("/experience-gaps", params={"job_id": job["id"]}).json()[0]["id"] == gap["id"]
+    assert client.post(f"{url}/confirm", json=body).raise_for_status().json()["record_id"] == "EX01"
+    client.app.state.preparer.wait()
+    assert len(client.get(f"/applications/{saved['application_id']}/documents").json()) == len(docs)
+
+
 def test_a_gap_draft_that_keeps_failing_is_not_saved(client, profile_data, make_job, fake_llm):
     client.put("/profile", json=profile_data).raise_for_status()
     job = make_job(title="SDET", description="- Cypress", required_skills=["Cypress"], preferred_skills=[])

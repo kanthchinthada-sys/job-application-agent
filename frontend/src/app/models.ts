@@ -67,6 +67,7 @@ export interface Application {
   interview_at?: string | null;
   submitted_resume_id?: number | null;
   submitted_cover_letter_id?: number | null;
+  duplicate_of_submitted_id?: number | null;
 }
 
 export interface AiStatus { provider?: string; reachable: boolean; model: string; model_available: boolean; error?: string; }

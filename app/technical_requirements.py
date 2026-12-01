@@ -51,6 +51,12 @@ _RELATED_TOOLS = {
     "aws bedrock": ("claude", "openai", "llm evaluation", "rag", "claude code", "github copilot"),
     "serverless": ("aws lambda", "cloud functions", "event-driven architecture", "containerized services", "kubernetes"),
     "multi-agent systems": ("agentic workflows", "tool calling", "ai agents", "mcp"),
+    "pytorch": ("tensorflow", "deep learning", "model training", "model evaluation", "machine learning"),
+    "scikit-learn": ("model evaluation", "machine learning", "model training", "pandas"),
+    "tensorflow": ("pytorch", "deep learning", "model training", "model evaluation", "machine learning"),
+    "mlflow": ("model evaluation", "model training", "model serving", "machine learning"),
+    "ec2": ("azure virtual machines", "compute engine", "virtual machines", "containerized services", "kubernetes"),
+    "s3": ("azure blob storage", "object storage", "cloud storage", "archive download", "shared storage"),
 }
 _NEGATED = re.compile(r"\b(?:did not|didn['’]t|never|without|no hands-on experience)\s+"
                       r"(?:use|implement|build|test|work with|experience with)?", re.I)

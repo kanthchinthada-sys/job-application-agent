@@ -431,9 +431,9 @@ of them is there). Keywords nothing supports are reported as **gaps**, never add
 - **Saved searches** in Find jobs reuse named filters with a rolling date range and mark newly found postings.
   Sort by verified technical overlap and review the posting for any gaps. Salary and work arrangement appear
   when the source identifies them.
-- **Technical gaps to verify** in the Experience bank and job workspace lists work the posting asks for that
-  the profile does not show. Examples are prompts. Choose the correct employer or project, describe what you
-  actually did, and confirm it before the app uses it. Confirmation queues a new resume for that job.
+- **Technical gaps to verify** in the Experience Bank and job workspace lists technical skills from the posting.
+  **Suggest a bullet** looks for relevant saved work at an employer or project. You can confirm a complete draft or
+  include a related bullet while keeping the requested skill open for review. Either choice queues a new résumé.
 - **Compare Claude and OpenAI** in Profile uses the same fictional posting and candidate for both providers.
   You can use your saved key for its provider and enter the other key for that run. The comparison makes paid
   API calls. Enter per-million-token rates to estimate cost from measured input and output tokens.
@@ -456,9 +456,10 @@ of them is there). Keywords nothing supports are reported as **gaps**, never add
 4. Select **Check Gmail now** to run a check immediately. Subsequent checks run every five minutes while
    the app is running. Look for **Submitted confirmed** and the Gmail evidence in the application history.
 
-The app looks back up to 30 days for common confirmation subjects and requires one match to the employer and
-role of a saved application. An email must arrive after the application was saved. You can still save evidence
-manually when the email omits the role or could refer to more than one application. The app records the subject,
+The app looks back up to 30 days for common confirmation subjects and looks for a match to the employer and
+role of a saved application. When an authenticated recruiting platform confirms receipt and names only the
+employer, the app can match it to a single saved application with that employer from the preceding 24 hours.
+An email must arrive after the application was saved. Ambiguous matches can be confirmed manually. The app records the subject,
 sender domain, and received date. Email bodies are used locally for matching and are never stored or sent to
 an AI provider. **Disconnect Gmail** removes the local connection. To also remove the grant from Google,
 use [Google Account connections](https://myaccount.google.com/connections).

@@ -192,9 +192,9 @@ export class Api {
     return this.call(this.http.post<GapSuggestion>(`/experience-gaps/${id}/draft`, {},
       { params }));
   }
-  confirmGap(id: number, owner: string, text: string) {
+  confirmGap(id: number, owner: string, text: string, related = false) {
     return this.call(this.http.post<{ record_id: string; application_id: number; preparation: Preparation }>(
-      `/experience-gaps/${id}/confirm`, { owner, text, confirmed: true }));
+      `/experience-gaps/${id}/confirm`, { owner, text, confirmed: true, related }));
   }
   saveGapForReview(id: number) {
     return this.call(this.http.post<BankRecord>(`/experience-gaps/${id}/bank-review`, {}));

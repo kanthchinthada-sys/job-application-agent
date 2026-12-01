@@ -89,6 +89,22 @@ def test_filter_applications_by_status(client, make_job):
     assert client.get("/applications", params={"status": "bogus"}).status_code == 422
 
 
+def test_tracker_points_pasted_duplicates_to_the_existing_confirmed_application(client, make_job):
+    description = ("Validate checkout API behavior and review deployment results with the engineering team. "
+                   "Maintain suites covering payment processing and regression scenarios for the checkout flow.")
+    original = make_job(description=description, source_url="https://example.com/jobs/101")
+    copied = make_job(description="About the job\n" + description, source_url=None)
+    different = make_job(description=description, source_url="https://example.com/jobs/102")
+    submitted, copy_id, other_id = [client.post("/applications", json={"job_id": job["id"]})
+                                   .raise_for_status().json()["id"] for job in (original, copied, different)]
+    client.patch(f"/applications/{submitted}", json={"status": "submitted_confirmed",
+        "submission_confirmation": "Fictional application receipt."}).raise_for_status()
+    records = {record["id"]: record for record in client.get("/applications").raise_for_status().json()}
+    assert records[copy_id]["duplicate_of_submitted_id"] == submitted
+    assert records[other_id]["duplicate_of_submitted_id"] is None
+    assert records[copy_id]["status"] == "preparing"
+
+
 @pytest.mark.parametrize("path, ok", [
     (["ready_for_review", "preparing"], True),                         # back to editing
     (["submission_attempted", "ready_for_review"], True),             # retry after a failed submit

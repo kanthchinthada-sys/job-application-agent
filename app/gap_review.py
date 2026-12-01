@@ -251,7 +251,8 @@ def approved_record_ids(conn, job_id: int) -> tuple[str, ...]:
     return tuple(dict.fromkeys(ids))
 
 
-def confirm(conn, suggestion_id: int, owner_name: str, text: str, in_transaction: bool = False) -> tuple[str, int]:
+def confirm(conn, suggestion_id: int, owner_name: str, text: str, in_transaction: bool = False,
+            *, use_related: bool = False) -> tuple[str, int]:
     """Add one confirmed line to the bank and ask for a new resume for its job. in_transaction: part of
     confirm_many, which opens and commits one transaction for all of them."""
     from app import repository
@@ -265,7 +266,7 @@ def confirm(conn, suggestion_id: int, owner_name: str, text: str, in_transaction
         if not row:
             raise NotFoundError("That technical gap is no longer on your review list.")
         app_row = conn.execute("SELECT id FROM applications WHERE job_id=?", (row["job_id"],)).fetchone()
-        if row["state"] == "approved" and app_row:
+        if row["state"] == "approved" and app_row and not use_related:
             in_transaction or conn.commit()
             return row["record_id"], app_row["id"]
         if row["state"] != "pending":
@@ -273,7 +274,9 @@ def confirm(conn, suggestion_id: int, owner_name: str, text: str, in_transaction
         skill = row["skill"]
         if text == row["example"] or bank.is_review_draft(text) or bank.has_unfilled_details(text):
             raise ConflictError("Confirm a complete bullet that describes your own work.")
-        if not technical_requirements.supports(text, technical_requirements.options(skill)):
+        if use_related:
+            _check_related_acceptance(conn, row, owner_name, text)
+        elif not technical_requirements.supports(text, technical_requirements.options(skill)):
             raise ConflictError(f"Mention {skill} or a recognized equivalent in the bullet and describe what you did with it.")
         profile = Profile.model_validate(repository.get_profile(conn).model_dump(exclude={"updated_at"}))
         owners = {x.company.casefold(): (x.company, "experience") for x in profile.experience}
@@ -285,25 +288,34 @@ def confirm(conn, suggestion_id: int, owner_name: str, text: str, in_transaction
         existing = next((r for r in records if r.owner == owner and r.text.casefold() == text.casefold()), None)
         if existing and existing.status == "not_true":
             raise ConflictError("That statement was previously marked not true. Enter the corrected experience.")
-        staged = next((r for r in records if r.id == row["record_id"] and r.owner == owner
-                       and r.status == "unverified" and bank.is_review_draft(r.text)), None)
+        staged = None if use_related else next((r for r in records if r.id == row["record_id"] and r.owner == owner
+                                               and r.status == "unverified" and bank.is_review_draft(r.text)), None)
+        note = "Confirmed related experience" if use_related else "Confirmed from technical gap review"
         if existing or staged:
             existing = existing or staged
             rid = existing.id
-            records = [r.model_copy(update={"text": text, "status": "verified", "status_note": "Confirmed from technical gap review"})
-                       if r.id == rid else r for r in records]
+            if not use_related or existing.status != "verified":
+                records = [r.model_copy(update={"text": text, "status": "verified", "status_note": note})
+                           if r.id == rid else r for r in records]
         else:
             used = {r.id for r in records}
             rid = next((f"GAP{n:02d}" for n in range(1, 1000) if f"GAP{n:02d}" not in used), None)
             if rid is None:
                 raise ConflictError("The experience bank has no free IDs for additional technical gap records.")
-            records = [*records, BankRecord(id=rid, text=text, owner=owner, owner_kind=kind, group=skill,
-                                           status="verified", status_note="Confirmed from technical gap review")]
-        repository.save_profile(conn, profile.model_copy(update={"experience_bank": records}), commit=False)
+            records = [*records, BankRecord(id=rid, text=text, owner=owner, owner_kind=kind,
+                                           group=None if use_related else skill, status="verified", status_note=note)]
+        if records is not profile.experience_bank:
+            repository.save_profile(conn, profile.model_copy(update={"experience_bank": records}), commit=False)
         aid = app_row["id"] if app_row else repository.create_application(
             conn, ApplicationCreate(job_id=row["job_id"]), commit=False).id
-        conn.execute("UPDATE gap_suggestions SET state='approved', record_id=? WHERE id=?", (rid, suggestion_id))
-        conn.execute("INSERT OR IGNORE INTO resume_refresh_requests (application_id) VALUES (?)", (aid,))
+        if use_related:
+            changed = conn.execute("INSERT OR IGNORE INTO job_resume_evidence (job_id, record_id) VALUES (?, ?)",
+                                   (row["job_id"], rid)).rowcount
+        else:
+            conn.execute("UPDATE gap_suggestions SET state='approved', record_id=? WHERE id=?", (rid, suggestion_id))
+            changed = True
+        if changed:
+            conn.execute("INSERT OR IGNORE INTO resume_refresh_requests (application_id) VALUES (?)", (aid,))
         in_transaction or conn.commit()
         return rid, aid
     except Exception:
@@ -399,6 +411,8 @@ Rules:
 - Prefer documented employment evidence, starting with the most recent matching employer, before project evidence.
 - If a saved résumé or experience-bank record shows a genuinely transferable activity, set related=true and
   write the bullet using only documented work. Leave out the requested skill name and cite the record's ID.
+  Look for experience that serves the same purpose as the requested tool, such as validating model predictions
+  or comparing evaluation results when the request names a machine-learning library.
 - For a related result, review_bullet is a separate conditional example beginning 'If confirmed:' with the requested
   skill. When the skill could fit the documented activity, write a finished bullet the candidate can accept as-is
   if true. Keep the same employer and workflow. Add no unsupported named services, metrics or results. For a direct
@@ -662,6 +676,21 @@ def _related_problems(text, support, profile, job, terms):
     return problems
 
 
+def _check_related_acceptance(conn, row, owner, text):
+    from app import repository
+    from app.errors import ConflictError
+
+    if not row["draft_is_related"] or row["draft_owner"] != owner or row["draft_text"] != text:
+        raise ConflictError("The suggestion changed. Reload and review the current related bullet.")
+    profile = repository.get_profile(conn)
+    job = repository.get_job(conn, row["job_id"])
+    sources = [line for candidate in _candidates(profile, job, row, owner) for _, line in candidate["lines"]]
+    terms = technical_requirements.options(row["skill"])
+    if (not sources or _names_target(text, terms)
+            or (text not in sources and _related_problems(text, sources, profile, job, terms))):
+        raise ConflictError("This related bullet no longer matches your saved work. Generate a fresh suggestion.")
+
+
 def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, rewrite=False) -> dict | None:
     """Write a usable bullet for adjacent work while keeping the named tool open as a gap."""
     from app import metrics
@@ -706,9 +735,7 @@ def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, re
             text = proposed
             candidate = " ".join(str(result.get("review_bullet") or "").split())
             if not candidate:
-                if not rewrite:
-                    break
-                problems = ["If the requested skill fits the documented work, return a complete review_bullet."]
+                break
             else:
                 problems = _review_problems(candidate, row["skill"], text, profile, job)
             if not problems:
@@ -763,8 +790,8 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
         text = " ".join(str(answer.get("text") or "").split()).strip()
         drafted_owner = names.get(str(answer.get("owner") or "").casefold().strip())
         if not text and not drafted_owner:
-            raise LLMOutputError(f"Your saved experience does not support a bullet for {label} yet. "
-                                 "Add relevant work in Profile, or try a different employer.")
+            raise ConflictError(f"No saved work supports a suggestion for {label}. "
+                                "Choose another employer or project, or add a relevant example to your profile.")
         why = " ".join(str(answer.get("why") or "").split())[:300]
         related = answer.get("related") is True
         if related:

@@ -399,6 +399,7 @@ class ApplicationOut(BaseModel):
     submitted_cover_letter_id: int | None = None
     documents_ready: list[str] = []          # document kinds saved for it ("resume", "cover_letter"), not a status
     last_activity: datetime | None = None    # latest of: status change, notes, a document version
+    duplicate_of_submitted_id: int | None = None
 
 
 # ---------------------------------------------------------------------------

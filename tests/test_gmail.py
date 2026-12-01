@@ -5,6 +5,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import database, gmail
@@ -18,15 +19,16 @@ COMPANY = "Example Technologies Inc."
 
 def message(subject="Thank you for applying to Example Technologies",
             body="We've received your application for the Sr. QA Engineer role.", minutes=0,
-            sender="Example Technologies <noreply@recruiting.ashbyhq.com>", labels=None):
+            sender="Example Technologies <noreply@recruiting.ashbyhq.com>", labels=None, plain=False):
     stamp = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    content = body if plain else f"<p>{body}</p>"
     return {
         "internalDate": str(int(stamp.timestamp() * 1000)),
         "labelIds": labels or ["INBOX"],
         "payload": {
             "headers": [{"name": "Subject", "value": subject}, {"name": "From", "value": sender}],
-            "mimeType": "text/html",
-            "body": {"data": base64.urlsafe_b64encode(f"<p>{body}</p>".encode()).decode().rstrip("=")},
+            "mimeType": "text/plain" if plain else "text/html",
+            "body": {"data": base64.urlsafe_b64encode(content.encode()).decode().rstrip("=")},
         },
     }
 
@@ -136,3 +138,124 @@ def test_unmatched_ambiguous_and_duplicate_messages(client, db_path, make_job):
         confirmation = gmail.Confirmation.from_message("another", message())
         assert confirmation.record(conn, mailbox) == "ambiguous"
         assert client.get(f"/applications/{second}").json()["status"] == "preparing"
+
+
+def test_linkedin_sent_confirmation_matches_the_latest_copy_of_the_same_posting(client, db_path, make_job):
+    description = ("Improve automated checkout verification and support engineers investigating the results. "
+                   "Maintain repeatable suites that exercise payment workflows in test environments.")
+    fields = {"title": ROLE, "company": COMPANY, "description": description}
+    original = make_job(**fields, source_url="https://www.linkedin.com/jobs/search-results/?currentJobId=1234567890")
+    duplicate = make_job(**{**fields, "description": "About the job\n" + description}, source_url=None)
+    distinct = make_job(**{**fields, "description": "Write regression tests for a different inventory system."},
+                        source_url="https://www.linkedin.com/jobs/view/9876543210/")
+    original_app, duplicate_app, distinct_app = [client.post("/applications", json={"job_id": job["id"]})
+                                                .raise_for_status().json()["id"] for job in (original, duplicate, distinct)]
+    subject = "Jordan, your application was sent to Example Technologies"
+    body = (f"Your application was sent to Example Technologies\n\n{ROLE}\nExample Technologies\nCanada\n"
+            "View job: https://www.linkedin.com/comm/jobs/view/1234567890/\n\n"
+            "More jobs for you\nTest Lead\nAnother Company\n"
+            "View job: https://www.linkedin.com/comm/jobs/view/9876543210/")
+    sender = "LinkedIn <noreply@linkedin.com>"
+    parsed = gmail.Confirmation.from_message("sent", message(subject=subject, body=body, sender=sender, plain=True))
+    assert "subject:\"your application was sent to\"" in gmail.QUERY
+    assert parsed.details.posting_id == "1234567890"
+    with database.connect(db_path) as conn:
+        assert parsed.record(conn, "test@example.com") == "confirmed"
+        replay = gmail.Confirmation.from_message("duplicate", message(subject=subject, body=body, sender=sender, plain=True))
+        assert replay.record(conn, "test@example.com") == "ineligible"
+    assert client.get(f"/applications/{duplicate_app}").json()["status"] == "submitted_confirmed"
+    for app_id in (original_app, distinct_app):
+        assert client.get(f"/applications/{app_id}").json()["status"] == "preparing"
+
+
+def test_workday_created_confirmation_matches_a_payments_brand_and_exact_role(client, db_path, make_job):
+    job = make_job(company="Fictional Payments", title="Forward Deployed Engineer")
+    application = client.post("/applications", json={"job_id": job["id"]}).raise_for_status().json()
+    subject = ("A Job Application has been created for the position of Forward Deployed Engineer "
+               "at Fictional Payment Processing - Canada")
+    body = "A Job Application has been created on your behalf. Create an account to track its progress."
+    assert gmail.Confirmation.from_message("fake", message(subject=subject, body=body)) is None
+    sender = "Recruiting <noreply@myworkday.com>"
+    assert gmail.Confirmation.from_message("incomplete", message(
+        subject=subject, body="Please finish your application before the deadline.", sender=sender)) is None
+    parsed = gmail.Confirmation.from_message("created", message(subject=subject, body=body, sender=sender))
+    assert "subject:\"job application has been created\"" in gmail.QUERY
+    with database.connect(db_path) as conn:
+        assert parsed.record(conn, "test@example.com") == "confirmed"
+    assert client.get(f"/applications/{application['id']}").json()["status"] == "submitted_confirmed"
+
+
+@pytest.mark.parametrize("body,sender", [
+    (f"Thank you for applying to our role of {ROLE} at Example Technologies!",
+     "Hiring <noreply@exampletechnologies.teamtailor-mail.com>"),
+    (f"Thank you for applying to the {ROLE} (ET - Canada/US) role at Example Technologies!",
+     "Hiring <noreply@ashbyhq.com>"),
+])
+def test_receipts_with_platform_senders_and_location_qualifiers(client, db_path, make_job, body, sender):
+    job = make_job(company=COMPANY, title=ROLE)
+    app = client.post("/applications", json={"job_id": job["id"]}).raise_for_status().json()
+    parsed = gmail.Confirmation.from_message("receipt", message(
+        subject="We have received your application!", body=body, sender=sender))
+    with database.connect(db_path) as conn:
+        assert parsed.record(conn, "test@example.com") == "confirmed"
+    assert client.get(f"/applications/{app['id']}").json()["status"] == "submitted_confirmed"
+
+
+def test_authenticated_company_only_receipt_requires_a_unique_recent_application(client, db_path, make_job):
+    def add(title):
+        job = make_job(company=COMPANY, title=title)
+        return client.post("/applications", json={"job_id": job["id"]}).raise_for_status().json()["id"]
+
+    def receipt(message_id, body="Thank you for applying to Example Technologies!", authenticate=True):
+        email = message(subject="Thank you for applying to Example Technologies!", body=body)
+        if authenticate:
+            email["payload"]["headers"].append({"name": "Authentication-Results",
+                "value": "mx.google.com; dmarc=pass (p=reject) header.from=ashbyhq.com"})
+        return gmail.Confirmation.from_message(message_id, email)
+
+    first = add(ROLE)
+    with database.connect(db_path) as conn:
+        assert receipt("unauthenticated", authenticate=False).record(conn, "test@example.com") == "unmatched"
+        other_role = receipt("wrong-role", "Thank you for applying to the Frontend Developer role at Example Technologies!")
+        assert other_role.record(conn, "test@example.com") == "unmatched"
+        conn.execute("UPDATE applications SET created_at=? WHERE id=?",
+                     ((datetime.now(timezone.utc) - timedelta(days=2)).isoformat(), first))
+        conn.commit()
+        assert receipt("outside-window").record(conn, "test@example.com") == "unmatched"
+        conn.execute("UPDATE applications SET created_at=? WHERE id=?",
+                     ((datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(), first))
+        conn.commit()
+        assert receipt("confirmed").record(conn, "test@example.com") == "confirmed"
+        second = add("Engineering Manager")
+        assert receipt("ambiguous").record(conn, "test@example.com") == "ambiguous"
+    assert client.get(f"/applications/{first}").json()["status"] == "submitted_confirmed"
+    assert client.get(f"/applications/{second}").json()["status"] == "preparing"
+
+
+@pytest.mark.parametrize("subject,body,domain", [
+    ("Thank you for applying to Example Technologies",
+     f"We received your application for {ROLE}, and we’ll review it shortly.", "us.greenhouse-mail.io"),
+    ("Your application for a position at [Example Technologies]",
+     f"We received your application for the {ROLE} role at Example Technologies.", "exampletechnologies.com"),
+    ("Thank you for applying at Example Technologies",
+     "Thank you for applying at Example Technologies!", "app.bamboohr.com"),
+    ("You’re In – Let’s Take the Next Step Together",
+     "Thanks for applying at Example Technologies. We’ve set up a My Application page for you. "
+     "Use it to follow your application.", "exampletechnologies.com"),
+])
+def test_additional_receipt_templates_confirm_matching_saved_roles(client, db_path, make_job, subject, body, domain):
+    job = make_job(company=COMPANY, title=ROLE)
+    app = client.post("/applications", json={"job_id": job["id"]}).raise_for_status().json()
+    email = message(subject=subject, body=body, sender=f"Hiring <noreply@{domain}>")
+    email["payload"]["headers"].append({"name": "Authentication-Results",
+        "value": f"mx.google.com; dmarc=pass (p=reject) header.from={domain}"})
+    parsed = gmail.Confirmation.from_message("receipt", email)
+    with database.connect(db_path) as conn:
+        assert parsed.record(conn, "test@example.com") == "confirmed"
+    assert client.get(f"/applications/{app['id']}").json()["status"] == "submitted_confirmed"
+
+
+def test_tracking_invite_and_generic_application_subject_need_positive_body_evidence():
+    for subject in ("Let's Take the Next Step Together", "Your application for a position at Example Technologies"):
+        assert gmail.Confirmation.from_message("invite", message(
+            subject=subject, body="Please create a candidate profile to learn more about the role.")) is None

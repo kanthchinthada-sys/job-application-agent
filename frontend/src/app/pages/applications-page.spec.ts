@@ -48,4 +48,17 @@ describe('ApplicationsPage', () => {
     expect(rows(fixture)).toBe(1);
     expect(text(fixture)).toContain('SDET');
   });
+
+  it('shows confirmation updates when returning to an open applications page', async () => {
+    const { fixture, http } = await render();
+    const search = fixture.nativeElement.querySelector('#a-search') as HTMLInputElement;
+    search.value = 'example corp';
+    search.dispatchEvent(new Event('input'));
+    window.dispatchEvent(new Event('focus'));
+    http.expectOne('/applications').flush([{ ...APPS[0], status: 'submitted_confirmed' }, APPS[1]]);
+    await settle(fixture);
+    expect(search.value).toBe('example corp');
+    expect(rows(fixture)).toBe(1);
+    expect(text(fixture)).toContain('submitted confirmed');
+  });
 });

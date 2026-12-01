@@ -42,7 +42,7 @@ interface GapForm extends GapEdit { drafting: boolean; failed: string; validatio
               @if (f.drafting) {
                 <p class="small muted" data-testid="gap-drafting">Writing a suggested bullet…</p>
               }
-              @if (f.failed) { <p class="small" role="status">{{ f.failed }}</p> }
+              @if (f.failed && !f.validation) { <p class="small warn-text" role="status">{{ f.failed }}</p> }
               @if (r.record_id) {
                 <p class="small"><a routerLink="/profile">Experience Bank</a> · {{ r.record_id }} · Awaiting your review</p>
               }
@@ -59,6 +59,9 @@ interface GapForm extends GapEdit { drafting: boolean; failed: string; validatio
                   @if (r.review_text && !f.showDirect) {
                     <button type="button" class="primary" [disabled]="saving() || f.drafting"
                             (click)="acceptDraft(r, r.draft_owner, proposalText(r))">Accept bullet and update résumé</button>
+                  } @else if (!r.review_text && r.draft_text) {
+                    <button type="button" class="primary" [disabled]="saving() || f.drafting"
+                            (click)="acceptDraft(r, r.draft_owner, r.draft_text, true)">Use related bullet and update résumé</button>
                   }
                   <button type="button" class="secondary" [disabled]="saving() || f.drafting || f.confirmed"
                           (click)="write(r, true, r.draft_owner ?? undefined)">{{ r.review_text ? 'Rewrite bullet' : 'Suggest a bullet' }}</button>
@@ -241,16 +244,18 @@ export class GapReviewPanel {
     return row?.review_text?.replace(/^\s*if confirmed:\s*/i, '') ?? '';
   }
 
-  protected async acceptDraft(row: GapSuggestion, owner: string | null | undefined, text: string) {
+  protected async acceptDraft(row: GapSuggestion, owner: string | null | undefined, text: string, related = false) {
     if (!owner || !this.canConfirm({ owner, text })) return;
     this.saving.set(true);
     this.message.set('');
     try {
-      const result = await this.api.confirmGap(row.id, owner, text.trim());
+      const result = await this.api.confirmGap(row.id, owner, text.trim(), related);
       this.message.set(`Saved ${result.record_id} to your Experience Bank. A new résumé has been requested.`);
       this.latestApp.set(result.application_id);
-      this.storeEdits(undefined, [row.id]);
-      this.suggestions.update(rows => rows.filter(x => x.id !== row.id));
+      if (!related) {
+        this.storeEdits(undefined, [row.id]);
+        this.suggestions.update(rows => rows.filter(x => x.id !== row.id));
+      }
       this.changed.emit();
     } catch (error) { this.message.set((error as ApiError).message); }
     finally { this.saving.set(false); }

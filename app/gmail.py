@@ -14,10 +14,10 @@ import time
 import unicodedata
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 
@@ -30,13 +30,18 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
 POLL_SECONDS = 300
 CONFIRMED = ApplicationStatus.submitted_confirmed
+LINKEDIN_SENT = "your application was sent to"
+WORKDAY_CREATED = "job application has been created"
+APPLICATION_AT = "your application for a position at"
+TRACKING_READY = "take the next step together"
 SUBJECTS = (
-    "thank you for applying", "thanks for applying", "thank you for your application",
+    "thank you for applying", "thanks for applying", "thank you for your application", "thanks for your application",
     "thank you for submitting your application",
     "received your application", "we have your application", "application received",
     "application successfully received", "application submitted", "application successfully submitted",
     "application confirmation", "application acknowledgement", "application acknowledgment",
     "application has been received", "application has been submitted", "application was received",
+    LINKEDIN_SENT, WORKDAY_CREATED, APPLICATION_AT, TRACKING_READY,
     "thank you for your interest",
 )
 QUERY = "newer_than:30d {" + " ".join(f'subject:"{term}"' for term in SUBJECTS) + "}"
@@ -54,9 +59,28 @@ NOT_A_RECEIPT = re.compile(
     r"please (?:complete|finish|submit) your application|invite you to (?:an |a )?interview)\b"
 )
 ATS_DOMAINS = (
-    "ashbyhq.com", "bamboohr.com", "greenhouse.io", "icims.com", "jobvite.com",
-    "lever.co", "myworkday.com", "myworkdayjobs.com", "smartrecruiters.com",
-    "taleo.net", "workable.com", "workday.com",
+    "ashbyhq.com", "bamboohr.com", "greenhouse.io", "greenhouse-mail.io", "icims.com", "jobvite.com",
+    "lever.co", "myworkday.com", "myworkdayjobs.com", "pinpoint.email", "smartrecruiters.com",
+    "taleo.net", "teamtailor-mail.com", "workable.com", "workday.com",
+)
+WORKDAY_DOMAINS = ("myworkday.com", "myworkdayjobs.com", "workday.com")
+_WORKDAY_RECEIPT = re.compile(
+    r"^(?:a )?job application has been created for (?:the )?position of (?P<title>.+?) at (?P<company>.+)$",
+    re.IGNORECASE,
+)
+_LINKEDIN_RECEIPT = re.compile(r"^(?:[^,]+,\s*)?your application was sent to (?P<company>.+)$", re.IGNORECASE)
+_EMPLOYER_ONLY_SUBJECT = re.compile(
+    r"^(?:thank you|thanks) for applying (?P<preposition>at|to) (?P<company>.+?)[.!]?$", re.IGNORECASE,
+)
+_ROLE_REFERENCE = re.compile(
+    r"\b(?:(?:job title|role|position)\s*[:–—]|(?:role|position)\s+of\s+|"
+    r"(?:applying|application)\s+(?:for|to)\s+(?:(?:the|our)\s+|[^.!?\r\n]{1,100}\s+(?:role|position|opening|job)\b))",
+    re.IGNORECASE,
+)
+_LOCATION = r"(?:canada|united states(?: of america)?|u\.?s\.?(?:a\.?)?|remote|hybrid|on[ -]?site)"
+_LOCATION_SUFFIX = re.compile(
+    rf"\(\s*(?:(?:ET|PT|MT|CT|EST|EDT|PST|PDT|UTC|GMT)\s*[-–—]\s*)?"
+    rf"{_LOCATION}(?:\s*[/,–—-]\s*{_LOCATION})*\s*\)", re.IGNORECASE,
 )
 
 
@@ -111,6 +135,44 @@ def _domain_matches(host: str, domain: str) -> bool:
     return bool(domain and (host == domain or host.endswith("." + domain)))
 
 
+def _company_key(name: str) -> str:
+    return re.sub(r"\b(?:inc|incorporated|corp|corporation|ltd|limited|llc|plc|gmbh)$", "", _normalized(name)).strip()
+
+
+def _workday_company_key(name: str) -> str:
+    # Workday's hiring entity can end in a region and expand a payments brand to its legal name.
+    company = re.sub(r"\s+[–—-]\s+Canada$", "", name, flags=re.IGNORECASE)
+    return re.sub(r"\bpayments?(?: processing)?$", "payment", _company_key(company))
+
+
+def _linkedin_job_id(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        parsed = urlsplit(url)
+        if not _domain_matches(parsed.hostname or "", "linkedin.com"):
+            return None
+    except ValueError:
+        return None
+    if match := re.match(r"^/(?:comm/)?jobs/view/(?:[\w-]+-)?(\d{7,15})(?:/|$)", parsed.path):
+        return match[1]
+    if parsed.path.startswith("/jobs/search"):
+        job = parse_qs(parsed.query).get("currentJobId", [""])[0]
+        return job if re.fullmatch(r"\d{7,15}", job) else None
+    return None
+
+
+def _role_text(value: str) -> str:
+    return _normalized(_LOCATION_SUFFIX.sub(" ", value))
+
+
+def _authenticated_sender(headers: list[dict], domain: str) -> bool:
+    result = next((item["value"] for item in headers if item["name"].lower() == "authentication-results"
+                   and item["value"].lower().startswith("mx.google.com;")), "")
+    match = re.search(r"(?:^|;)\s*dmarc=pass\b[^;]*\bheader\.from=([a-z0-9.-]+)", result, re.IGNORECASE)
+    return bool(match and _domain_matches(domain, match[1].lower()))
+
+
 def _read_body(part: dict) -> str:
     kind = part.get("mimeType")
     if part.get("filename"):
@@ -136,6 +198,18 @@ def _read_body(part: dict) -> str:
 
 
 @dataclass(frozen=True)
+class ReceiptDetails:
+    company: str
+    title: str
+    provider: str
+    posting_id: str | None = None
+
+    def matches(self, company: str, title: str) -> bool:
+        company_key = _workday_company_key if self.provider == "workday" else _company_key
+        return company_key(self.company) == company_key(company) and _role_text(self.title) == _role_text(title)
+
+
+@dataclass(frozen=True)
 class Confirmation:
     message_id: str
     subject: str
@@ -143,13 +217,16 @@ class Confirmation:
     sender_domain: str
     received: datetime
     body: str
+    details: ReceiptDetails | None = None
+    authenticated: bool = False
 
     @classmethod
     def from_message(cls, message_id: str, message: dict):
         if set(message.get("labelIds", ())) & {"SENT", "SPAM", "TRASH", "DRAFT"}:
             return None
         payload = message.get("payload", {})
-        headers = {item["name"].lower(): item["value"] for item in payload.get("headers", [])}
+        message_headers = payload.get("headers", [])
+        headers = {item["name"].lower(): item["value"] for item in message_headers}
         subject = " ".join(headers.get("subject", "").split())[:500]
         subject_text = _normalized(subject)
         if UNRELATED.search(subject) or not any(_contains(subject_text, phrase) for phrase in SUBJECTS):
@@ -163,25 +240,59 @@ class Confirmation:
         except (KeyError, ValueError, TypeError, OverflowError, OSError):
             return None
         body = _read_body(payload) or message.get("snippet", "")
+        details = None
+        if _contains(subject_text, LINKEDIN_SENT):
+            if not _domain_matches(domain, "linkedin.com") or not (match := _LINKEDIN_RECEIPT.fullmatch(subject)):
+                return None
+            company = match["company"]
+            head = re.split(r"(?im)^\s*view job\s*:?\s*", body, maxsplit=1)[0]
+            link = re.search(r"(?im)^\s*view job\s*:\s*(https?://\S+)", body)
+            lines = [line.strip() for line in head.splitlines() if line.strip()]
+            if (len(lines) < 3 or not _contains(_normalized(lines[0]), LINKEDIN_SENT)
+                    or _company_key(lines[2]) != _company_key(company)):
+                return None
+            details = ReceiptDetails(company, lines[1], "linkedin", _linkedin_job_id(link[1] if link else None))
+            body = head
+        elif _contains(subject_text, WORKDAY_CREATED):
+            if not any(_domain_matches(domain, host) for host in WORKDAY_DOMAINS):
+                return None
+            if not (match := _WORKDAY_RECEIPT.fullmatch(subject)):
+                return None
+            details = ReceiptDetails(match["company"], match["title"], "workday")
         body_text = _normalized(body)
         if NOT_A_RECEIPT.search(body_text):
+            return None
+        authenticated = _authenticated_sender(message_headers, domain)
+        if _contains(subject_text, APPLICATION_AT) and not _contains(body_text, "received your application"):
+            return None
+        if _contains(subject_text, TRACKING_READY) and not (
+            authenticated and _contains(body_text, "set up a my application page for you")
+            and _contains(body_text, "follow your application")
+        ):
             return None
         if _contains(subject_text, "thank you for your interest"):
             if not any(_contains(body_text, term) for term in SUBJECTS[:-1]):
                 return None
-        return cls(message_id, subject, sender, domain, received, body)
+        return cls(message_id, subject, sender, domain, received, body, details, authenticated)
 
     def record(self, conn: sqlite3.Connection, mailbox: str) -> str:
-        subject = _normalized(self.subject)
-        subject_details = [_normalized(piece) for piece in re.split(r":\s+|\s+[–—-]\s+", self.subject)[1:]]
-        body_lines = [_normalized(line) for line in self.body.splitlines()]
+        subject = _role_text(self.subject)
+        subject_details = [_role_text(piece) for piece in re.split(r":\s+|\s+[–—-]\s+", self.subject)[1:]]
+        body_lines = [_role_text(line) for line in self.body.splitlines()]
         text = " ".join((_normalized(self.sender_name), subject, *body_lines))
         is_ats = any(_domain_matches(self.sender_domain, domain) for domain in ATS_DOMAINS)
+        employer_only = None
+        identifies_role = bool(_ROLE_REFERENCE.search(self.body))
+        portal_ready = self.authenticated and not identifies_role and _contains(subject, TRACKING_READY)
+        if is_ats and self.authenticated and not identifies_role and (match := _EMPLOYER_ONLY_SUBJECT.fullmatch(self.subject)):
+            employer = _company_key(match["company"])
+            if _contains(" ".join(body_lines), f"for applying {match['preposition'].casefold()} {employer}"):
+                employer_only = employer
         domain_labels = self.sender_domain.split(".")
         domain_brand = domain_labels[-2]
         if len(domain_labels) > 2 and len(domain_labels[-1]) == 2 and domain_brand in {"co", "com", "org", "net"}:
             domain_brand = domain_labels[-3]
-        matches = []
+        matches, employer_matches = [], []
         with conn:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute(
@@ -190,18 +301,22 @@ class Confirmation:
             ).fetchone():
                 return "already_recorded"
             rows = conn.execute(
-                """SELECT a.id, a.status, a.created_at, j.title, j.company, j.source_url,
-                          j.employer_apply_url, r.state AS run_state
+                """SELECT a.id, a.status, a.created_at, j.title, j.company, j.source_url, j.description,
+                          COALESCE(p.url, j.employer_apply_url) AS employer_apply_url, r.state AS run_state
                      FROM applications a JOIN jobs j ON j.id = a.job_id
+                     LEFT JOIN application_portal_links p ON p.application_id = a.id
                      LEFT JOIN auto_apply_runs r ON r.application_id = a.id"""
             )
             for row in rows:
                 created = datetime.fromisoformat(row["created_at"])
                 if created.astimezone(timezone.utc) > self.received:
                     continue
-                company = re.sub(r"\b(?:inc|incorporated|corp|corporation|ltd|limited|llc|plc|gmbh)$", "",
-                                 _normalized(row["company"])).strip()
+                company = _company_key(row["company"])
                 if len(company) < 2 or company in {"unknown", "confidential", "employer"}:
+                    continue
+                if self.details:
+                    if self.details.matches(row["company"], row["title"]):
+                        matches.append(row)
                     continue
                 employer_hosts = {
                     (urlsplit(url).hostname or "").removeprefix("www.")
@@ -214,16 +329,28 @@ class Confirmation:
                 )
                 if not (explicit_company if is_ats else domain_company):
                     continue
-                title = _normalized(row["title"])
+                if employer_only == company or (portal_ready and explicit_company and domain_company):
+                    employer_matches.append((row, created))
+                title = _role_text(row["title"])
                 if title and any(
                     line in {title, f"position {title}", f"job title {title}", f"job {title}", f"role {title}"}
                     or re.search(
-                        rf"\b(?:for|to|as|in|position|role) (?:the |a |our )?{re.escape(title)}"
-                        rf"(?: (?:role|position|job|opening|at|with)\b|$)", line,
+                        rf"\b(?:for|to|as|in|position(?: of)?|role(?: of)?) (?:the |a |our )?{re.escape(title)}"
+                        rf"(?: (?:role|position|job|opening|at|with|and (?:we|our|you))\b|$)", line,
                     )
                     for line in [subject, *subject_details, *body_lines]
                 ):
                     matches.append(row)
+            if self.details and self.details.posting_id:
+                matches = _linkedin_matches(matches, self.details.posting_id)
+            note = "Submission confirmed by a matching Gmail confirmation email"
+            if not matches and employer_matches:
+                if len(employer_matches) != 1:
+                    return "ambiguous"
+                candidate, created = employer_matches[0]
+                if self.received - created.astimezone(timezone.utc) <= timedelta(hours=24):
+                    matches = [candidate]
+                    note = "Matched the employer's Gmail confirmation to your only recent saved application with them"
             if len(matches) != 1:
                 return "ambiguous" if matches else "unmatched"
             match = matches[0]
@@ -233,10 +360,32 @@ class Confirmation:
             repository.update_application(conn, app.id, ApplicationUpdate(
                 status=CONFIRMED,
                 submission_confirmation=f'Gmail · {self.received:%Y-%m-%d} (UTC) · {self.sender_domain} · {self.subject}',
-                event_note="Submission confirmed by a matching Gmail confirmation email",
+                event_note=note,
             ), commit=False)
             conn.execute("INSERT INTO gmail_confirmation_receipts VALUES (?, ?)", (mailbox, self.message_id))
         return "confirmed"
+
+
+def _linkedin_matches(rows, posting_id: str):
+    """Prefer the original posting ID and recognize pasted copies of that exact description."""
+    matching, unlinked = [], []
+    for row in rows:
+        saved_ids = {_linkedin_job_id(row[column]) for column in ("source_url", "employer_apply_url")} - {None}
+        if posting_id in saved_ids:
+            matching.append(row)
+        elif not saved_ids:
+            unlinked.append(row)
+    if not matching:
+        return unlinked
+
+    def posting_text(row):
+        return repository.posting_description_key(row["description"])
+
+    descriptions = {text for row in matching if len(text := posting_text(row)) >= 100}
+    same_posting = matching + [row for row in unlinked if posting_text(row) in descriptions]
+    # The same saved posting may already be recorded as submitted under a different copy.
+    recorded = [row for row in same_posting if row["status"] in {"submitted_confirmed", "interviewing", "offer", "rejected"}]
+    return [max(recorded or same_posting, key=lambda row: datetime.fromisoformat(row["created_at"]))]
 
 
 class GmailSync:

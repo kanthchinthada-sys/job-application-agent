@@ -114,6 +114,7 @@ ALIASES = {
     "serve models in production": "model serving", "train models": "model training",
     "evaluate production ml models": "model evaluation", "model evaluations": "model evaluation",
     "agent development kit": "Google ADK", "prompt foo": "Promptfoo",
+    "sklearn": "scikit-learn", "scikit learn": "scikit-learn",
 }
 
 # words that are skills only in their exact case / form (avoid "Go" in "go above", "C" in "C-level")

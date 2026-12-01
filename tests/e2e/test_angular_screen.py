@@ -506,7 +506,8 @@ def test_gap_review_validates_the_whole_batch_and_generates_only_once(ui: Page):
     expect(ui.get_by_test_id("gap-result")).to_contain_text("save your selected bullets together")
     expect(cypress.get_by_role("alert")).to_contain_text("Mention Cypress")
     expect(gatling.get_by_role("alert")).to_contain_text("Mention Gatling")
-    assert all(not r["id"].startswith("GAP") for r in ui.request.get("/profile").json()["experience_bank"])
+    assert all(r["status_note"] != "Confirmed from technical gap review"
+               for r in ui.request.get("/profile").json()["experience_bank"])
     ui.get_by_role("tab", name="Documents").click()
     expect(ui.get_by_test_id("status-resume")).to_contain_text("v1")
     ui.get_by_role("tab", name="Job & skill match").click()
@@ -523,7 +524,9 @@ def test_gap_review_validates_the_whole_batch_and_generates_only_once(ui: Page):
     expect(ui.get_by_test_id("status-resume")).to_contain_text("v2", timeout=30_000)
     versions = [d for d in ui.request.get(f"/applications/{aid}/documents").json() if d["kind"] == "resume"]
     assert [d["version"] for d in versions] == [2, 1]
-    assert sum(r["id"].startswith("GAP") for r in ui.request.get("/profile").json()["experience_bank"]) == 7
+    confirmed = [r["text"] for r in ui.request.get("/profile").json()["experience_bank"]
+                 if r["status"] == "verified" and r["status_note"] == "Confirmed from technical gap review"]
+    assert sorted(confirmed) == sorted(f"Used {skill} to validate checkout reliability before each release." for skill in skills)
 
 
 def test_suggest_a_bullet_and_accept_without_typing(ui: Page):
