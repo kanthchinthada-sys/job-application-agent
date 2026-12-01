@@ -211,10 +211,17 @@ export interface ApifyRun {
 export interface PrepareFoundResult {
   application_id: number; employer_apply_url: string | null;
 }
+export interface GenerationTiming {
+  model_calls: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+}
 export interface Preparation {
   application_id: number; state: 'idle' | 'queued' | 'running' | 'done' | 'failed' | 'interrupted'; step: string | null;
   message: string; done_steps: string[]; started_at: string | null; finished_at: string | null;
-  failed_steps?: Record<string, string>; steps?: string[];
+  failed_steps?: Record<string, string>; steps?: string[]; timing?: GenerationTiming | null;
 }
 export interface RequirementEvidence {
   source?: string;

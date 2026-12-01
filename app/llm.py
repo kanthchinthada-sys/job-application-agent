@@ -5,6 +5,7 @@ so tests can swap in a fake client and a different provider could be added
 later without touching the features that use it.
 """
 
+import inspect
 import json
 import os
 import re
@@ -114,6 +115,25 @@ OPENAI_REASONING_EFFORT = os.environ.get("OPENAI_REASONING_EFFORT", "medium")
 CLOUD_TIMEOUT = 240.0
 # Room for the model's own reasoning on top of the answer (the local model's caps are for the answer alone)
 CLOUD_MAX_TOKENS = 32000
+# Claude bills reasoning and JSON together. Keep headroom for the full draft, and limit single-line work separately.
+_CLAUDE_OUTPUT_LIMITS = {
+    "resume writing": 10_000,
+    "resume text": 10_000,
+    "professional summary": 4_096,
+    "cover letter prose": 3_072,
+    "cover letter": 3_072,
+    "resume repair": 2_048,
+    "cover letter repair": 2_048,
+    "screening answer": 2_048,
+    "answer revision": 2_048,
+    "technical gap draft": 1_536,
+    "related technical experience bullet": 1_536,
+    "conditional experience bank review": 1_024,
+}
+_CLAUDE_LOW_EFFORT_TASKS = {
+    "resume repair", "cover letter repair", "technical gap draft",
+    "related technical experience bullet", "conditional experience bank review",
+}
 
 # JSON Schema keywords the providers' strict JSON modes don't accept (the answer is still validated by the app)
 _UNSUPPORTED = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength",
@@ -154,14 +174,20 @@ class ClaudeClient:
         self.client = anthropic.Anthropic(api_key=api_key, timeout=timeout, max_retries=2)
 
     def generate_json(self, system: str, user: str, schema: dict, timeout: float | None = None,
-                      max_tokens: int | None = None) -> dict:
+                      max_tokens: int | None = None, purpose: str = "") -> dict:
         a = self._anthropic
+        limit = max_tokens or _CLAUDE_OUTPUT_LIMITS.get(purpose, CLOUD_MAX_TOKENS)
+        effort = ("low" if CLAUDE_EFFORT == "medium" and purpose in _CLAUDE_LOW_EFFORT_TASKS
+                  else CLAUDE_EFFORT)
+        # Only the reusable résumé instructions are cached. The job and the candidate's evidence stay outside it.
+        instructions = ([{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+                        if purpose == "resume writing" else system)
         try:
             response = self.client.messages.create(
-                model=self.model, max_tokens=CLOUD_MAX_TOKENS, system=system,
+                model=self.model, max_tokens=limit, system=instructions,
                 messages=[{"role": "user", "content": user}],
                 # every field required: an optional part of the answer (Core Skills, reserve sentences) is never skipped
-                output_config={"effort": CLAUDE_EFFORT,
+                output_config={"effort": effort,
                                "format": {"type": "json_schema", "schema": strict_schema(schema, all_required=True)}},
             )
         except a.AuthenticationError as exc:
@@ -171,10 +197,12 @@ class ClaudeClient:
         except a.NotFoundError as exc:
             raise LLMUnavailableError(f"Claude model '{self.model}' was not found.") from exc
         except a.RateLimitError as exc:
-            raise LLMUnavailableError("Claude is rate-limiting your key (or its credit ran out). Try again shortly.") from exc
+            raise LLMUnavailableError("Claude's API rate limit was reached. Wait briefly before retrying.") from exc
         except a.APITimeoutError as exc:
             raise LLMTimeoutError("Claude took too long to answer. Try again.") from exc
         except a.BadRequestError as exc:
+            if "credit balance" in exc.message.lower():
+                raise LLMUnavailableError("Your Claude API credit balance is too low. Check billing in the Claude Console.") from exc
             raise LLMOutputError(f"Claude could not take this request: {exc.message}") from exc
         except a.APIStatusError as exc:
             raise LLMUnavailableError(f"Claude returned HTTP {exc.status_code}. Try again shortly.") from exc
@@ -182,7 +210,9 @@ class ClaudeClient:
             raise LLMUnavailableError("Cannot reach Claude. Check your internet connection.") from exc
         from app import metrics
         usage = response.usage
-        metrics.note_usage(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
+        metrics.note_usage(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                           cache_read_input_tokens=getattr(usage, "cache_read_input_tokens", None),
+                           cache_creation_input_tokens=getattr(usage, "cache_creation_input_tokens", None))
         if response.stop_reason == "refusal":
             raise LLMOutputError("Claude declined this request.")
         if response.stop_reason == "max_tokens":
@@ -292,6 +322,19 @@ class OpenAIClient:
         return {"provider": "openai", "reachable": True, "model": self.model, "model_available": True}
 
 
+
+def generate_with_options(llm, system: str, user: str, schema: dict, **options) -> dict:
+    """Forward task options to providers and wrappers which accept them."""
+    generate = llm.generate_json
+    if options:
+        try:
+            params = inspect.signature(generate).parameters
+            if not any(p.kind is p.VAR_KEYWORD for p in params.values()):
+                options = {k: v for k, v in options.items() if k in params}
+        except (TypeError, ValueError):
+            options = {}
+    return generate(system, user, schema, **options)
+
 def writes_whole_resume(llm) -> bool:
     """Is this Claude or OpenAI (strong enough to write the whole resume in one call), not the local model?"""
     try:
@@ -331,15 +374,7 @@ class AccountLLM:
 
     def generate_json(self, system: str, user: str, schema: dict, **kwargs) -> dict:
         client = self.current()
-        if kwargs:
-            import inspect
-            try:
-                params = inspect.signature(client.generate_json).parameters
-                if not any(p.kind is p.VAR_KEYWORD for p in params.values()):
-                    kwargs = {k: v for k, v in kwargs.items() if k in params}   # only what this client accepts
-            except (TypeError, ValueError):
-                kwargs = {}
-        return client.generate_json(system, user, schema, **kwargs)
+        return generate_with_options(client, system, user, schema, **kwargs)
 
     def status(self) -> dict:
         return self.current().status()

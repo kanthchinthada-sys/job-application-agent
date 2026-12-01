@@ -80,7 +80,6 @@ EMPHASIS = {
 
 
 class _Line(BaseModel):
-    id: str = ""
     text: str = ""
     record_ids: list[str] = Field(default_factory=list)
 
@@ -102,8 +101,12 @@ class _Answer(BaseModel):
     roles: list[_Role] = Field(default_factory=list)
 
 
+class _RepairLine(_Line):
+    id: str = ""        # generated lines cite records; only a repair needs to refer to a numbered line
+
+
 class _Repair(BaseModel):
-    lines: list[_Line] = Field(default_factory=list)
+    lines: list[_RepairLine] = Field(default_factory=list)
 
 
 def _first_sentence(text: str) -> str:
@@ -139,8 +142,10 @@ def build_prompt(profile: Profile, job: JobOut, plan, roles_in: list[tuple[int, 
     from app.tailoring import _posting_terms_for
     from app.posting import focus_text
     recs = {r.id: r.text for r in profile.experience_bank}
+    # With ranked, evidence-linked asks already listed, a shorter posting excerpt supplies the remaining context.
+    excerpt_limit = 1800 if priorities else 3500
     lines = [f"JOB: {job.title} at {job.company}",
-             f"What the posting asks for (data):\n{focus_text(job.description)}",
+             f"What the posting asks for (data):\n{focus_text(job.description, excerpt_limit)}",
              "", "ANALYSIS (the job's main priorities, most important first, with the candidate's evidence):"]
     for i, e in enumerate(priorities, 1):
         lines.append(f"{i}. {e['ask']} [{e['match']}; evidence: {', '.join(e['records']) or 'none'}]")
@@ -280,11 +285,13 @@ def write(llm: LLMClient, profile: Profile, job: JobOut, plan, selection, source
 
     # --- one repair round for every failing line ---
     if failing:
-        listing = "\n".join(f"L{n}: {x['text']}\n   cited: " + "; ".join(f"{i}: {t}" for i, t in
-                            zip(x["ids"], support_for(x["ids"]))) + f"\n   problems: {'; '.join(x['problems'])}"
-                            for n, x in enumerate(failing))
+        evidence_ids = dict.fromkeys(rid for line in failing for rid in line["ids"])
+        evidence = "\n".join(f"{rid}: {identity if rid == 'IDENTITY' else recs[rid]}" for rid in evidence_ids)
+        listing = "\n".join(f"L{n}: {line['text']}\n   cited: {', '.join(line['ids'])}"
+                            f"\n   problems: {'; '.join(line['problems'])}" for n, line in enumerate(failing))
         try:
-            fixed = _ask(llm, REPAIR, f"JOB: {job.title} at {job.company}\n\nLINES:\n{listing}", _Repair, "resume repair")
+            prompt = f"JOB: {job.title} at {job.company}\n\nRECORDS:\n{evidence}\n\nLINES:\n{listing}"
+            fixed = _ask(llm, REPAIR, prompt, _Repair, "resume repair")
             by_id = {ln.id.strip(): ln for ln in fixed.lines}
         except LLMOutputError:
             by_id = {}

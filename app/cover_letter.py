@@ -137,10 +137,16 @@ def story_cards(profile: Profile, job: JobOut, facts: list[d.Fact], priorities: 
 
 
 def prompt(cards: list[StoryCard], cloud: bool = True) -> str:
+    if cloud:
+        facts = {fact.id: fact.text for card in cards for fact in card.facts}
+        evidence = "\n".join(f"{fid}: {text}" for fid, text in facts.items())
+        card_map = "\n".join(f"{card.id} — employer's need: {card.requirement}\n"
+                             f"   Fact IDs on this card: {', '.join(f.id for f in card.facts)}" for card in cards)
+        return f"\n\nFACTS:\n{evidence}\n\nEVIDENCE CARDS:\n{card_map}\n\nTASK\n{TASK}"
     return "\n\nEVIDENCE CARDS:\n" + "\n".join(
         f"{card.id} — employer's need: {card.requirement}\n"
         + "\n".join(f"{fact.id}: {fact.text}" for fact in card.facts) for card in cards
-    ) + "\n\nTASK\n" + (TASK if cloud else TASK_LOCAL)
+    ) + "\n\nTASK\n" + TASK_LOCAL
 
 
 # Claude/OpenAI phrase interest more freely ("the part of this role that interests me most is ...")

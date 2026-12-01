@@ -41,12 +41,20 @@ def compare(clients, case, pricing) -> list[dict]:
             except (LLMOutputError, LLMUnavailableError) as exc:
                 row["error"] = str(exc)
         stats = measured.report()
-        row.update(seconds=stats["total_seconds"], input_tokens=stats["input_tokens"],
+        reads = stats["cache_read_input_tokens"] or 0
+        writes = stats["cache_creation_input_tokens"] or 0
+        uncached = stats["input_tokens"]
+        row.update(seconds=stats["total_seconds"], input_tokens=None if uncached is None else uncached + reads + writes,
                    output_tokens=stats["output_tokens"], calls=stats["model_calls"], estimated_usd=None)
         rates = pricing.get(name)
-        if rates and stats["input_tokens"] is not None and stats["output_tokens"] is not None:
-            row["estimated_usd"] = round(
-                (stats["input_tokens"] * rates.input + stats["output_tokens"] * rates.output) / 1_000_000, 6)
+        if rates and uncached is not None and stats["output_tokens"] is not None:
+            # Anthropic's first-party rates for five-minute prompt caching, relative to the base input price.
+            model = client.model
+            hit_rate = (0.025 if model.startswith(("claude-fable", "claude-mythos-5")) else
+                        0.05 if model.startswith(("claude-sonnet-5-5", "claude-opus-5-5")) else 0.1)
+            billed_input = uncached + 1.25 * writes + hit_rate * reads
+            row["estimated_usd"] = round((billed_input * rates.input + stats["output_tokens"] * rates.output)
+                                         / 1_000_000, 6)
         return row
 
     with ThreadPoolExecutor(max_workers=len(clients)) as workers:

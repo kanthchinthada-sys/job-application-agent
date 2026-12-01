@@ -204,6 +204,21 @@ class FakeCloudApp(FakeCloud):
         return super().generate_json(system, user, schema, **kw)
 
 
+def test_cloud_letter_sends_one_copy_of_each_fact_and_the_card_scope():
+    from app import cover_letter, drafting
+
+    profile = with_bank()
+    facts = drafting.build_facts(profile)
+    model = FakeCloudApp()
+    drafting.draft(model, profile, SDET_JOB, "cover_letter")
+    prompt = model.calls[0]["user"]
+    assert "PRIORITIES (" not in prompt and f"CANDIDATE: {profile.full_name}" not in prompt
+    assert "EVIDENCE CARDS:" in prompt and "Fact IDs on this card:" in prompt
+    for fact in facts:
+        assert prompt.count(f"{fact.id}: {fact.text}") <= 1
+    assert prompt.endswith(cover_letter.TASK)
+
+
 def test_prepare_and_each_generate_action_use_the_writer_and_keep_earlier_versions(db_path, profile_data):
     from fastapi.testclient import TestClient
     from app.api import create_app

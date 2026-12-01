@@ -139,6 +139,19 @@ describe('DocumentsTab', () => {
     expect(text(fixture)).toContain('Download PDF');
   });
 
+  it('shows measured generation usage and counts cache reads separately', async () => {
+    const { fixture, http } = await tab([LETTER_AI]);
+    http.expectOne('/applications/7/prepare').flush({
+      ...IDLE, state: 'done', timing: { model_calls: 1, input_tokens: 1050, output_tokens: 310,
+        cache_read_input_tokens: 700, cache_creation_input_tokens: 0 },
+    });
+    await settle(fixture);
+    expect(text(fixture)).toContain('AI usage for this run');
+    expect(text(fixture)).toContain('1,050 uncached input tokens');
+    expect(text(fixture)).toContain('310 output tokens');
+    expect(text(fixture)).toContain('700 read');
+  });
+
   it('says when your profile changed after the draft', async () => {
     const { fixture, http } = await tab([LETTER_AI], '2026-11-21T12:00:00Z');
     http.expectOne('/applications/7/prepare').flush(IDLE);

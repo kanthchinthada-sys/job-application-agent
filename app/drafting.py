@@ -567,12 +567,11 @@ def draft(llm: LLMClient, profile: Profile, job: JobOut, kind: Kind, question: s
                                "\n".join(f"{i}. {p.requirement}\n" + "\n".join(
                                    f"   {fid}: {_evidence(by_id.get(fid, ''))}" for fid in p.fact_ids)
                                    for i, p in enumerate(priorities, start=1)))
-    user = (
-        f"JOB\nTitle: {job.title}\nCompany: {job.company}\nLocation: {job.location or 'not stated'}\n"
-        f"What the posting asks for:\n{focus_text(job.description, 2000 if priorities else 3500)}\n\n"
-        f"CANDIDATE: {profile.full_name}\nFACTS:\n" + "\n".join(f"{f.id}: {f.text}" for f in shown) +
-        priorities_text + f"\n\nTASK\n{_task(kind, question)}"
-    )
+    job_prompt = (f"JOB\nTitle: {job.title}\nCompany: {job.company}\nLocation: {job.location or 'not stated'}\n"
+                  f"What the posting asks for:\n{focus_text(job.description, 2000 if priorities else 3500)}")
+    user = (f"{job_prompt}\n\nCANDIDATE: {profile.full_name}\nFACTS:\n"
+            + "\n".join(f"{f.id}: {f.text}" for f in shown)
+            + priorities_text + f"\n\nTASK\n{_task(kind, question)}")
     schema = _ModelDraft.model_json_schema()
     lap("job analysis + evidence selection")
 
@@ -585,7 +584,9 @@ def draft(llm: LLMClient, profile: Profile, job: JobOut, kind: Kind, question: s
         cards = cover_letter.story_cards(profile, job, facts, priorities)
         from app.llm import writes_whole_resume
         cloud = writes_whole_resume(llm)                                # Claude or OpenAI with the account's key
-        prompt = user.rsplit("\n\nTASK\n", 1)[0] + cover_letter.prompt(cards, cloud)
+        # Cloud drafts cite only the facts on their cards. The shared fact list and priorities repeat that evidence.
+        context = job_prompt if cloud else user.rsplit("\n\nTASK\n", 1)[0]
+        prompt = context + cover_letter.prompt(cards, cloud)
         raw = metrics.call(llm, "cover letter prose", SYSTEM_PROMPT, prompt,
                            cover_letter.StoryDraft.model_json_schema())
         if isinstance(raw, dict) and "examples" in raw:
@@ -598,7 +599,7 @@ def draft(llm: LLMClient, profile: Profile, job: JobOut, kind: Kind, question: s
         # Older clients returned one text field. Continue to check and repair it.
         answer = _validate_draft(raw)
     else:
-        answer = _ask(llm, user, schema)
+        answer = _ask(llm, user, schema, purpose="screening answer" if kind == "screening_answer" else "cover letter")
     lap("AI writing")
     body = clean_body(answer.text) if kind == "cover_letter" else answer.text.strip()
     cited = answer.fact_ids_used

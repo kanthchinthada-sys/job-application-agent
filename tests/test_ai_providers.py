@@ -52,6 +52,40 @@ def test_claude_answers_in_the_asked_shape_with_effort_and_a_closed_schema():
     assert "thinking" not in sent and "temperature" not in sent      # Opus 5.5 rejects both forms
 
 
+
+def test_claude_uses_task_budgets_caches_only_the_resume_instructions_and_reports_token_usage(monkeypatch):
+    from app import metrics
+    from app.preparation import _OneAtATime
+
+    monkeypatch.setattr(llm, "CLAUDE_EFFORT", "medium")
+    client = llm.ClaudeClient(CLAUDE_KEY)
+    requests = []
+
+    def create(**kwargs):
+        requests.append(kwargs)
+        response = _claude_response('{"text": "ok"}')
+        if isinstance(kwargs["system"], list):
+            response.usage.cache_creation_input_tokens = 0
+            response.usage.cache_read_input_tokens = 600
+        return response
+
+    client.client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    wrapped = _OneAtATime(client)
+    with metrics.collect() as measured:
+        metrics.call(wrapped, "resume writing", "shared writing rules", "fictional job and evidence", {})
+        metrics.call(wrapped, "resume repair", "repair rules", "fictional line to repair", {})
+        metrics.call(wrapped, "cover letter prose", "letter rules", "fictional evidence cards", {})
+
+    resume, repair, letter = requests
+    assert resume["max_tokens"] == 10_000 and resume["output_config"]["effort"] == "medium"
+    assert resume["system"] == [{"type": "text", "text": "shared writing rules", "cache_control": {"type": "ephemeral"}}]
+    assert resume["messages"] == [{"role": "user", "content": "fictional job and evidence"}]
+    assert repair["max_tokens"] == 2_048 and repair["output_config"]["effort"] == "low"
+    assert letter["max_tokens"] == 3_072 and letter["output_config"]["effort"] == "medium"
+    assert measured.report()["input_tokens"] == 30 and measured.report()["output_tokens"] == 15
+    assert measured.report()["cache_read_input_tokens"] == 600
+    assert measured.report()["cache_creation_input_tokens"] == 0
+
 def test_a_cut_off_or_declined_claude_answer_is_an_error_not_a_half_answer():
     c = llm.ClaudeClient(CLAUDE_KEY)
     for stop in ("max_tokens", "refusal"):

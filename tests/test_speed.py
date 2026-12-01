@@ -61,6 +61,7 @@ def test_one_analysis_both_documents_and_model_calls_never_overlap(client, db_pa
     assert set(model.order[2:]) <= {"letter repair"}                     # at most the letter's repair after it
     t = status.timing
     assert t["model_calls"] >= 2 and "shared: job analysis + evidence selection" in t["stages"]
+    assert preparation.Preparer(db_path, model).get(app_id).timing == t
     docs = {d["kind"]: d for d in client.get(f"/applications/{app_id}/documents").json()}
     assert {"resume", "cover_letter"} <= set(docs)
 

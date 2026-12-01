@@ -17,7 +17,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from app import database
+from app import database, metrics
 from app.errors import NotFoundError
 from app.llm import LLMOutputError, LLMUnavailableError
 
@@ -39,15 +39,16 @@ class _OneAtATime:
         self._slots = threading.Semaphore(max(2 if self.writes_whole_resume else 1, parallel))
         self.started = threading.Event()
 
-    def generate_json(self, system: str, user: str, schema: dict) -> dict:
+    def generate_json(self, system: str, user: str, schema: dict, **options) -> dict:
         import time
 
-        from app import metrics
+        from app.llm import generate_with_options
+
         t = time.perf_counter()
         with self._slots:
             metrics.note_usage(queue_seconds=round(time.perf_counter() - t, 3))
             self.started.set()
-            return self._llm.generate_json(system, user, schema)
+            return generate_with_options(self._llm, system, user, schema, **options)
 
     def status(self) -> dict:
         return self._llm.status()
@@ -178,25 +179,24 @@ class Preparer:
             return current
 
     def _set(self, application_id: int, **changes) -> None:
+        if changes.get("state") in ("done", "failed") and (run_metrics := metrics.current()) is not None:
+            changes["timing"] = run_metrics.report()
         with self._lock:
             p = self._status[application_id].model_copy(update=changes)
             self._status[application_id] = p
-        if set(changes) - {"timing"}:          # state changes are saved; timing is shown live only
-            self._save(p)
+        self._save(p)
 
     def _run(self, application_id: int, steps: tuple[str, ...]) -> None:
-        from app import metrics
-        with metrics.collect(new=True) as m:
+        with metrics.collect(new=True):
             try:
                 self._run_steps(application_id, steps)
             finally:
-                self._set(application_id, timing=m.report())
                 self.refresh_resume(application_id)
 
     def _run_steps(self, application_id: int, steps: tuple[str, ...]) -> None:
         import contextvars
 
-        from app import bank, metrics, repository
+        from app import bank, repository
         from app import selection as sel
         from app.routers.documents import make_draft
         from app.tailoring import _usable_skills
@@ -213,7 +213,7 @@ class Preparer:
                 failed[step] = ("Add your profile first (Profile: upload your resume), then generate again."
                                 if "profile" in str(exc).lower() else str(exc))
             except LLMUnavailableError as exc:
-                failed[step] = f"The local AI isn't available: {exc}"
+                failed[step] = f"The AI provider isn't available: {exc}"
             except Exception as exc:                       # LLMOutputError and anything else: never stuck
                 failed[step] = f"Could not finish ({exc.__class__.__name__}): {str(exc)[:200]}"
             self._set(application_id, done_steps=list(done), failed_steps=dict(failed))
@@ -269,7 +269,7 @@ class Preparer:
             self._set(application_id, state="failed", step=None, finished_at=_now(), message=msg,
                       failed_steps={s_: msg for s_ in steps if s_ not in done})
         except LLMUnavailableError as exc:
-            msg = f"The local AI isn't available: {exc}"
+            msg = f"The AI provider isn't available: {exc}"
             self._set(application_id, state="failed", step=None, finished_at=_now(), message=msg,
                       failed_steps={s_: msg for s_ in steps if s_ not in done})
         except (LLMOutputError, Exception) as exc:                 # never leave it "running" forever

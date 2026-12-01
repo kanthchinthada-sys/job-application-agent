@@ -1,4 +1,4 @@
-import { DatePipe } from '@angular/common';
+import { DatePipe, DecimalPipe } from '@angular/common';
 import { Component, computed, DestroyRef, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
@@ -19,7 +19,7 @@ export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter
  *  Opening this tab only reads what is saved: it never calls the model. */
 @Component({
   selector: 'app-documents-tab',
-  imports: [FormsModule, DatePipe, MsgBox, ResumeView, LetterView, HandoffPanel, ApplyPlan, SectionEditor, AutoApplyPanel],
+  imports: [FormsModule, DatePipe, DecimalPipe, MsgBox, ResumeView, LetterView, HandoffPanel, ApplyPlan, SectionEditor, AutoApplyPanel],
   template: `
     @if (excerpt(); as j) {
       <div class="card" data-testid="excerpt">
@@ -37,8 +37,7 @@ export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter
     <div class="card" data-testid="generation">
       @if (loaded() && !hasAny() && !anyRunning()) {
         <h3 style="margin-top:0">No documents yet</h3>
-        <p class="hint">Your local AI writes both from your profile only. It usually takes 2–4 minutes; you can leave this
-          page and come back.</p>
+        <p class="hint">Generate the documents you need. You can leave this page and return while they’re being written.</p>
         <div class="actions">
           <button class="primary" type="button" data-testid="generate-both" [disabled]="starting()" (click)="generate()">
             Generate resume and cover letter</button>
@@ -63,6 +62,21 @@ export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter
               @if (hasAny()) { <button class="secondary tight" type="button" [disabled]="starting() || anyRunning()" (click)="generate([k])">Generate {{ label[k].toLowerCase() }}</button> } }
           }
         </div>
+      }
+      @if (prep()?.timing; as usage) {
+        @if (usage.input_tokens !== null && usage.output_tokens !== null) {
+          <details class="small">
+            <summary>AI usage for this run</summary>
+            <p class="hint">
+              {{ usage.model_calls }} model calls · {{ usage.input_tokens | number }} uncached input tokens ·
+              {{ usage.output_tokens | number }} output tokens.
+              @if (usage.cache_creation_input_tokens || usage.cache_read_input_tokens) {
+                Cache · {{ (usage.cache_creation_input_tokens ?? 0) | number }} written ·
+                {{ (usage.cache_read_input_tokens ?? 0) | number }} read.
+              }
+            </p>
+          </details>
+        }
       }
       <app-msg [msg]="msg()" />
     </div>

@@ -98,7 +98,12 @@ If the local AI is not running, the header shows "AI offline" with how to reconn
   - **Job & skill match:** each requirement with direct evidence, related experience or a gap; open one to see the
     employer and experience record behind it, or add what you have with "I have …".
   - **Activity & notes:** notes with a visible saved state, and status changes and document versions in date order.
-  Opening the page, switching tabs or previewing a saved document never calls the model.
+  Previewing a saved document and checking its generation progress use saved data. **Job & skill match** can
+  draft missing-skill suggestions separately from document generation.
+  **Resume only** and **Cover letter only** let you generate a single document. Expand **AI usage for this run**
+  to see provider-reported tokens and the number of model calls. Claude uses shorter prompts, smaller output
+  limits on focused edits, and a five-minute cache for repeated résumé instructions where the model supports it.
+  Cached reads are discounted. The first cache write costs more than ordinary input, so the savings depend on reuse.
 - **Profile:** search the experience bank by keyword or record ID, filter by employer and verification status.
   Reading a resume opens a **review screen**: correct the name, contact, titles, employers, locations, dates,
   bullets and skills; fields the reader wasn't sure about are marked "Check this", and you can add or remove roles.

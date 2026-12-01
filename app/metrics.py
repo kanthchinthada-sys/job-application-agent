@@ -40,6 +40,10 @@ class Collector:
         by_stage: dict[str, float] = {}
         for s in self.stages:
             by_stage[s["stage"]] = round(by_stage.get(s["stage"], 0.0) + s["seconds"], 3)
+        def total_usage(field):
+            reported = [c[field] for c in self.calls if c.get(field) is not None]
+            return sum(reported) if reported else None
+
         return {
             "total_seconds": round(total, 3),
             "stages": by_stage,
@@ -47,8 +51,10 @@ class Collector:
             "model_calls": len(self.calls),
             "retries": sum(c.get("retries", 0) for c in self.calls),
             "prompt_chars": sum(c.get("prompt_chars", 0) for c in self.calls),
-            "input_tokens": sum(c.get("input_tokens") or 0 for c in self.calls) or None,
-            "output_tokens": sum(c.get("output_tokens") or 0 for c in self.calls) or None,
+            "input_tokens": total_usage("input_tokens"),
+            "output_tokens": total_usage("output_tokens"),
+            "cache_read_input_tokens": total_usage("cache_read_input_tokens"),
+            "cache_creation_input_tokens": total_usage("cache_creation_input_tokens"),
             "model_seconds": round(sum(c.get("seconds", 0.0) for c in self.calls), 3),
             "calls": self.calls,
         }
@@ -85,12 +91,15 @@ def stage(name: str):
 
 
 def record_call(purpose: str, seconds: float, prompt_chars: int, input_tokens=None, output_tokens=None,
-                retries: int = 0, load_seconds=None, queue_seconds: float = 0.0) -> None:
+                retries: int = 0, load_seconds=None, queue_seconds: float = 0.0,
+                cache_read_input_tokens=None, cache_creation_input_tokens=None) -> None:
     c = _current.get()
     if c is not None:
         c.add_call(purpose=purpose, seconds=round(seconds - queue_seconds, 3), prompt_chars=prompt_chars,
                    input_tokens=input_tokens, output_tokens=output_tokens, retries=retries,
-                   load_seconds=load_seconds, queue_seconds=round(queue_seconds, 3))
+                   load_seconds=load_seconds, queue_seconds=round(queue_seconds, 3),
+                   cache_read_input_tokens=cache_read_input_tokens,
+                   cache_creation_input_tokens=cache_creation_input_tokens)
 
 
 _usage: contextvars.ContextVar["dict | None"] = contextvars.ContextVar("usage", default=None)
@@ -105,17 +114,21 @@ def note_usage(**usage) -> None:
 
 def call(llm, purpose: str, system: str, user: str, schema: dict) -> dict:
     """One model call, timed and recorded (purpose, latency, prompt size, tokens when the server reports them)."""
+    from app.llm import generate_with_options
+
     slot: dict = {}
     token = _usage.set(slot)
     start = time.perf_counter()
     try:
-        return llm.generate_json(system, user, schema)
+        return generate_with_options(llm, system, user, schema, purpose=purpose)
     finally:
         _usage.reset(token)
         record_call(purpose, time.perf_counter() - start, len(system) + len(user),
                     input_tokens=slot.get("input_tokens"), output_tokens=slot.get("output_tokens"),
                     retries=slot.get("retries", 0), load_seconds=slot.get("load_seconds"),
-                    queue_seconds=slot.get("queue_seconds", 0.0))
+                    queue_seconds=slot.get("queue_seconds", 0.0),
+                    cache_read_input_tokens=slot.get("cache_read_input_tokens"),
+                    cache_creation_input_tokens=slot.get("cache_creation_input_tokens"))
 
 
 class Lap:
