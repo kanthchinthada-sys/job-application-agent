@@ -176,7 +176,7 @@ def print_resume(document_id: Id, conn: Conn):
     resume = tailoring.TailoredResume.model_validate_json(doc.content)
     strict = repository.get_profile(conn).resume_settings.strict_layout
     return resume_render.render(resume, app.job_title, app.company,
-                                download_url=f"/documents/{document_id}/pdf" if strict else None)
+                                download_url=f"/documents/{document_id}/pdf?force_download=1" if strict else None)
 
 
 def _pdf_bytes(html: str) -> bytes:
@@ -202,8 +202,8 @@ def _resume_pdf(resume, profile, job_title: str, company: str) -> bytes:
 
 @router.get("/documents/{document_id}/pdf", responses={404: {"description": "Not found"},
                                                        503: {"description": "No browser to make the PDF"}})
-def pdf(document_id: Id, conn: Conn, inline: bool = False):
-    """Download this document as a PDF made in Chromium. Use ?inline=1 to open it in the browser."""
+def pdf(document_id: Id, conn: Conn, inline: bool = False, force_download: bool = False):
+    """Download the Chromium PDF, or request an inline browser preview."""
     from fastapi.responses import Response
     import re as _re
     doc = repository.get_document(conn, document_id)
@@ -215,9 +215,13 @@ def pdf(document_id: Id, conn: Conn, inline: bool = False):
         page = print_resume(document_id, conn)
         data = _pdf_bytes(page.body.decode())
     name = _re.sub(r"[^A-Za-z0-9]+", "-", f"{_KIND_NAME.get(doc.kind, 'document')}-{app.company}-v{doc.version}")
-    how = "inline" if inline else "attachment"
-    return Response(data, media_type="application/pdf",
-                    headers={"Content-Disposition": f'{how}; filename="{name.strip("-").lower()}.pdf"'})
+    how = "inline" if inline and not force_download else "attachment"
+    media_type = "application/octet-stream" if force_download else "application/pdf"
+    return Response(data, media_type=media_type, headers={
+        "Content-Disposition": f'{how}; filename="{name.strip("-").lower()}.pdf"',
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 def _resume_context(conn: sqlite3.Connection, document_id: int):

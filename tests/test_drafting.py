@@ -422,6 +422,13 @@ def test_a_document_downloads_as_a_real_pdf_made_on_the_server(client, fake_llm,
     r = client.get(f"/documents/{doc['id']}/pdf")
     assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
     assert r.content.startswith(b"%PDF") and "attachment" in r.headers["content-disposition"]
+    mobile = client.get(f"/documents/{doc['id']}/pdf", params={"force_download": True})
+    assert mobile.status_code == 200 and mobile.headers["content-type"] == "application/octet-stream"
+    assert mobile.headers["content-disposition"] == r.headers["content-disposition"]
+    assert "no-store" in mobile.headers["cache-control"]
+    assert mobile.content == r.content
+    preview = client.get(f"/documents/{doc['id']}/pdf", params={"inline": True})
+    assert preview.headers["content-type"] == "application/pdf" and preview.headers["content-disposition"].startswith("inline")
 
     def no_browser(fn, timeout=60):
         raise RuntimeError("no chromium")

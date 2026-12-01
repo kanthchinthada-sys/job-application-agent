@@ -5,6 +5,7 @@ import { DomSanitizer } from '@angular/platform-browser';
 import { Api, ApiError } from '../../api';
 import { Doc } from '../../models';
 import { Msg, MsgBox } from '../../ui';
+import { PdfDownload } from '../pdf-download';
 import { ResumeCard } from '../resume-card';
 import { ResumeCoverage } from './resume-coverage';
 
@@ -15,7 +16,7 @@ interface Tailored { summary: string; experience: Role[]; [k: string]: unknown; 
 /** The resume: its printed preview and actions first, a compact summary beside it, the details below. */
 @Component({
   selector: 'app-resume-view',
-  imports: [FormsModule, MsgBox, ResumeCard, ResumeCoverage],
+  imports: [FormsModule, MsgBox, PdfDownload, ResumeCard, ResumeCoverage],
   template: `
     @let d = doc();
     <div class="actions" data-testid="resume-actions">
@@ -26,7 +27,7 @@ interface Tailored { summary: string; experience: Role[]; [k: string]: unknown; 
       }
       <button class="secondary" type="button" (click)="copy()">Copy text</button>
       <a class="button" [href]="'/documents/' + d.id + '/download'" download>Download .txt</a>
-      <a class="button primary" [href]="'/documents/' + d.id + '/pdf'" download data-testid="download-pdf">Download PDF</a>
+      <app-pdf-download [documentId]="d.id" />
       <a class="button" [href]="'/documents/' + d.id + '/print'" target="_blank" rel="noopener" data-testid="print-resume">Print</a>
       <button class="secondary" type="button" [disabled]="working()" (click)="regenerate.emit()">Generate new version</button>
     </div>

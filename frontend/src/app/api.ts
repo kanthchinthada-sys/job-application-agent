@@ -113,6 +113,15 @@ export class Api {
   }
 
   documents(appId: number) { return this.call(this.http.get<Doc[]>(`/applications/${appId}/documents`)); }
+  async documentPdf(id: number): Promise<File> {
+    const response = await this.call(this.http.get(`/documents/${id}/pdf`, { observe: 'response', responseType: 'blob' }));
+    const pdf = response.body;
+    if (!pdf?.size || pdf.type !== 'application/pdf') {
+      throw new ApiError(response.status, 'The server did not return a PDF. Try again.');
+    }
+    const name = response.headers.get('Content-Disposition')?.match(/\bfilename="([^"/\\]+\.pdf)"/i)?.[1];
+    return new File([pdf], name ?? 'document.pdf', { type: pdf.type });
+  }
   draft(appId: number, body: { kind: string; question?: string }) {
     return this.call(this.http.post<Doc>(`/applications/${appId}/drafts`, body));
   }

@@ -4,11 +4,12 @@ import { FormsModule } from '@angular/forms';
 import { Api, ApiError } from '../../api';
 import { Doc } from '../../models';
 import { Msg, MsgBox } from '../../ui';
+import { PdfDownload } from '../pdf-download';
 
 /** The cover letter: the text first (preview or edit), what needs your attention beside it, diagnostics folded away. */
 @Component({
   selector: 'app-letter-view',
-  imports: [FormsModule, MsgBox],
+  imports: [FormsModule, MsgBox, PdfDownload],
   template: `
     @let d = doc();
     @let r = reviewDoc().review ?? {};
@@ -20,7 +21,7 @@ import { Msg, MsgBox } from '../../ui';
       }
       <button class="secondary" type="button" (click)="copy()">Copy text</button>
       <a class="button" [href]="'/documents/' + d.id + '/download'" download>Download .txt</a>
-      <a class="button primary" [href]="'/documents/' + d.id + '/pdf'" download data-testid="download-pdf">Download PDF</a>
+      <app-pdf-download [documentId]="d.id" />
       <a class="button" [href]="'/documents/' + d.id + '/print'" target="_blank" rel="noopener">Print</a>
       <button class="secondary" type="button" [disabled]="working()" (click)="regenerate.emit()">Generate new version</button>
     </div>

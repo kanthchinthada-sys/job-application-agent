@@ -5,6 +5,7 @@ import { FormsModule } from '@angular/forms';
 import { Api, ApiError } from '../api';
 
 import { Doc } from '../models';
+import { PdfDownload } from './pdf-download';
 
 interface Bullet { text: string; original?: string; changed?: boolean; rejected_reason?: string; source_id?: string | null; source_ids?: string[]; }
 interface Role { company: string; bullets: Bullet[]; }
@@ -13,7 +14,7 @@ interface TailoredResume { summary: string; summary_source?: string; skills: str
 /** The tailored resume: what changed and why, the ATS keyword score with evidence, and the printable page. */
 @Component({
   selector: 'app-resume-card',
-  imports: [DatePipe, FormsModule],
+  imports: [DatePipe, FormsModule, PdfDownload],
   template: `
     @let d = latest();
     @let cv = resume();
@@ -174,7 +175,7 @@ interface TailoredResume { summary: string; summary_source?: string; skills: str
         </details>
       }
       <p class="small"><b>Skills order:</b> {{ cv.skills.slice(0, 12).join(' · ') }}{{ cv.skills.length > 12 ? ' …' : '' }}</p>
-      <a class="button" [href]="'/documents/' + d.id + '/pdf'" download>Download PDF</a>
+      <app-pdf-download [documentId]="d.id" [primary]="false" />
       @if (changed().length) {
         <details open><summary>Reworded bullets ({{ changed().length }}): compare with your original</summary>
           @for (c of changed(); track $index) {
