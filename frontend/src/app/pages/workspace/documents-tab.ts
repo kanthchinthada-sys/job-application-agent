@@ -274,11 +274,12 @@ export class DocumentsTab {
     const before = this.prep();
     this.prep.set(p);
     const progressed = (before?.done_steps.length ?? 0) !== p.done_steps.length || before?.state !== p.state;
-    if (progressed && before) {
+    // The first document request can finish just before this run saves its new version.
+    if (progressed && (before || p.done_steps.length)) {
       await this.loadDocs(id);
       const fresh = p.done_steps[p.done_steps.length - 1] as Kind | undefined;
       if (fresh && !this.picked()[fresh]) this.view.set(fresh);
-      if (p.state === 'done' || p.state === 'failed') this.changed.emit();
+      if (before && (p.state === 'done' || p.state === 'failed')) this.changed.emit();
     }
     if (p.state === 'queued' || p.state === 'running') this.timer = setTimeout(() => this.watch(id), 2500);
   }

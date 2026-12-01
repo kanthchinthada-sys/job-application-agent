@@ -105,10 +105,23 @@ describe('DocumentsTab', () => {
     http.expectOne('/applications/7/prepare').flush({ ...IDLE, state: 'failed', done_steps: ['cover_letter'],
       failed_steps: { resume: 'The local AI isn\'t available.' }, steps: ['resume', 'cover_letter'] });
     await settle(fixture);
+    http.expectOne('/applications/7/documents').flush([LETTER_AI]);
+    await settle(fixture);
     expect(text(fixture)).toContain('Failed');
     button(fixture, 'Retry resume').click();
     const retry = http.expectOne(r => r.url === '/applications/7/prepare' && r.method === 'POST');
     expect(retry.request.body).toEqual({ steps: ['resume'] });
+  });
+
+  it('reads the new version when generation finishes during the initial load', async () => {
+    const { fixture, http } = await tab([LETTER_AI]);
+    http.expectOne('/applications/7/prepare').flush({ ...IDLE, state: 'done', done_steps: ['cover_letter'] });
+    await settle(fixture);
+    http.expectOne('/applications/7/documents').flush([LETTER, LETTER_AI]);
+    await settle(fixture);
+    expect(text(fixture)).toContain('v2 · your edit');
+    http.expectNone(r => r.method === 'POST');
+    http.expectNone('/applications/7');
   });
 
   it('opens your saved edit first, keeps the AI draft one click away, and shows what was left out', async () => {
