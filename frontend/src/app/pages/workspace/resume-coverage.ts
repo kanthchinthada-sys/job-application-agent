@@ -71,7 +71,7 @@ import { Doc, EvidencePreview, ResumePdfCheck, TechnicalCoverage, TechnicalRequi
                   @if (edit.keyword === row.keyword) {
                     <div class="preview-edit" data-testid="verified-evidence-preview">
                       <b>Preview for {{ edit.keyword }}</b>
-                      <div class="small muted">{{ edit.record_id }} · first bullet under {{ edit.owner }}</div>
+                      <div class="small muted">{{ edit.record_id }} · added at the end under {{ edit.owner }}</div>
                       @if (edit.replaces) { <p class="small">Previous bullet: {{ edit.replaces }}</p> }
                       <p class="small">{{ edit.text }}</p>
                       <div class="small">Coverage {{ displayScore(edit.before.score) }} → {{ displayScore(edit.after.score) }}</div>

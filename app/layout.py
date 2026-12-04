@@ -71,7 +71,7 @@ ROLE_WEIGHT = [1.0, 1.0, 0.9, 0.9, 0.9]     # above the minimums, the least rele
 
 def fit(resume, scores: dict[str, float] | None = None, ai_or_fde: bool = False,
         max_pages: int = MAX_PAGES, budget_override: float | None = None, min_bullets=None,
-        protect: list[str] | None = None) -> dict:
+        protect: list[str] | None = None, added_ids: set[str] | None = None) -> dict:
     """Trim `resume` in place until it fits `max_pages`. Returns what was removed.
 
     Order: skills headings are tightened (named tools are kept longest), then the least relevant bullets go,
@@ -126,7 +126,11 @@ def fit(resume, scores: dict[str, float] | None = None, ai_or_fde: bool = False,
             if len(role.bullets) <= floor:
                 continue
             w = ROLE_WEIGHT[min(i, len(ROLE_WEIGHT) - 1)]
+            ordinary = [b for b in role.bullets if not b.cites(added_ids)] if added_ids else []
+            lead = ordinary[0] if len(ordinary) == 1 and len(role.bullets) > 1 else None
             for j, b in enumerate(role.bullets):
+                if b is lead:
+                    continue
                 base = scores.get(b.source_id or "", 0.0) + 3.0 * has_key(b.text)
                 out.append((base * w - 0.01 * j, ("role", i, j), b.source_id or b.text[:40]))
         for i, proj in enumerate(resume.projects):
@@ -135,8 +139,13 @@ def fit(resume, scores: dict[str, float] | None = None, ai_or_fde: bool = False,
             if len(items) <= floor:
                 continue
             w = 1.1 if ai_or_fde else 0.6           # AI/FDE roles: the LLM project outranks older bullets
+            ids = proj.get("highlight_ids") or [None] * len(items)
+            ordinary = [j for j, rid in enumerate(ids) if rid not in added_ids] if added_ids else []
+            lead = ordinary[0] if len(ordinary) == 1 and len(items) > 1 else None
             for j, h in enumerate(items):
-                base = scores.get(proj.get("highlight_ids", [None] * len(items))[j] or "", 0.0) if proj.get("highlight_ids") else 0.0
+                if j == lead:
+                    continue
+                base = scores.get(ids[j] or "", 0.0)
                 base += 3.0 * has_key(h)
                 out.append(((base or (len(items) - j)) * w - 0.01 * j, ("project", i, j), h[:40]))
         return out
@@ -201,7 +210,7 @@ def browser_measure(html: str) -> tuple[float, int] | None:
 
 
 def fit_measured(resume, render_html, scores=None, ai_or_fde=False, max_pages: int = MAX_PAGES, min_bullets=None,
-                 measure=browser_measure, protect: list[str] | None = None) -> dict:
+                 measure=browser_measure, protect: list[str] | None = None, added_ids: set[str] | None = None) -> dict:
     """Fit using the estimate, calibrated by one real measurement, then confirm with the browser.
 
     `render_html(resume) -> str`. Without a browser this is the same as `fit` (cautious estimate).
@@ -209,7 +218,7 @@ def fit_measured(resume, render_html, scores=None, ai_or_fde=False, max_pages: i
     original = copy.deepcopy(resume)
     first = measure(render_html(resume))
     if first is None:
-        report = fit(resume, scores, ai_or_fde, max_pages, min_bullets=min_bullets, protect=protect)
+        report = fit(resume, scores, ai_or_fde, max_pages, min_bullets=min_bullets, protect=protect, added_ids=added_ids)
         report["measured"] = False
         return report
     real_lines, first_pages = first
@@ -225,7 +234,7 @@ def fit_measured(resume, render_html, scores=None, ai_or_fde=False, max_pages: i
     def attempt_at(tighten: float, floors=min_bullets):
         attempt = copy.deepcopy(original)
         rep = fit(attempt, scores, ai_or_fde, max_pages, budget_override=(capacity - tighten) / factor,
-                  min_bullets=floors, protect=protect)
+                  min_bullets=floors, protect=protect, added_ids=added_ids)
         result = measure(render_html(attempt))
         tries[tighten] = (attempt, rep, result[1] if result else None)
         return tries[tighten]
@@ -327,7 +336,8 @@ def strict_pdf(resume, profile, render_html) -> bytes:
     return data
 
 
-def fit_strict(resume, profile, render_html, scores=None, protect=None, allow_trim=True) -> dict:
+def fit_strict(resume, profile, render_html, scores=None, protect=None, allow_trim=True,
+               added_ids: set[str] | None = None) -> dict:
     """Adjust layout without permitting any role to go below its minimum."""
     if issues := strict_content_issues(resume, profile):
         raise _strict_error(issues)
@@ -341,7 +351,7 @@ def fit_strict(resume, profile, render_html, scores=None, protect=None, allow_tr
         if trimmed:
             report = fit(candidate, scores, budget_override=0,
                          min_bullets=[floors.get((r.company, r.start_date), 0) for r in candidate.experience],
-                         protect=protect)
+                         protect=protect, added_ids=added_ids)
         for style in ("standard", "compact"):
             candidate.print_layout = style
             for before in [None, *breaks]:

@@ -183,8 +183,8 @@ def apply_record(resume: tailoring.TailoredResume, profile: Profile, keyword: st
             if source_ids == {record.id} or (not source_ids and record.text == bullet.original):
                 previous = target.bullets.pop(index).text
                 break
-        target.bullets.insert(0, tailoring.Bullet(text=record.text, original=record.text, changed=False,
-                                                  source_id=record.id, source_ids=[record.id]))
+        target.bullets.append(tailoring.Bullet(text=record.text, original=record.text, changed=False,
+                                               source_id=record.id, source_ids=[record.id]))
     else:
         assert isinstance(target, dict)  # analyze offered a single matching destination
         highlights = list(target.get("highlights") or resume_render._sentences(target.get("description") or ""))
@@ -194,5 +194,5 @@ def apply_record(resume: tailoring.TailoredResume, profile: Profile, keyword: st
             index = source_ids.index(record.id)
             previous = highlights.pop(index)
             source_ids.pop(index)
-        target.update(highlights=[record.text, *highlights], highlight_ids=[record.id, *source_ids])
+        target.update(highlights=[*highlights, record.text], highlight_ids=[*source_ids, record.id])
     return PlacementEdit(previous=previous, record=record)

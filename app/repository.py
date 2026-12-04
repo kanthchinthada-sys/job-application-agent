@@ -349,10 +349,14 @@ def _row_to_document(row: sqlite3.Row) -> DocumentOut:
 
 
 def add_document(conn, application_id: int, kind: str, question: str, content: str,
-                 source: str, model: str | None, review: dict, *, dedupe_key: str | None = None) -> DocumentOut:
+                 source: str, model: str | None, review: dict, *, dedupe_key: str | None = None,
+                 resume_record_id: str | None = None) -> DocumentOut:
     with conn:
         conn.execute("BEGIN IMMEDIATE")
-        get_application(conn, application_id)  # 404 if missing
+        application = get_application(conn, application_id)
+        if resume_record_id is not None:
+            conn.execute("INSERT OR IGNORE INTO job_resume_evidence (job_id, record_id) VALUES (?, ?)",
+                         (application.job_id, resume_record_id))
         if dedupe_key is not None:
             duplicate = conn.execute(
                 """SELECT * FROM documents WHERE application_id = ? AND kind = ? AND question = ?

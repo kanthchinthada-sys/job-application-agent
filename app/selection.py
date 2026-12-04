@@ -15,7 +15,7 @@ import re
 from pydantic import BaseModel
 
 from app import evidence as ev
-from app.bank import verified
+from app.bank import added_record_ids, verified
 from app.schemas import BankRecord, JobOut, Profile
 
 METHOD = "bank_selection_v2"
@@ -488,6 +488,7 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
     per_owner: dict[str, int] = {}
     duplicates: list[str] = []
     confirmed_order = {rid: i for i, rid in enumerate(confirmed_gap_ids)}
+    added = added_record_ids(profile) | set(confirmed_order)
 
     def choose(rid: str) -> None:
         owner = by_id[rid].owner
@@ -662,6 +663,14 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
                 have.append(r)
                 per_owner[pr.name] = per_owner.get(pr.name, 0) + 1
 
+    # If additions used every slot, give the role an established accomplishment to open with.
+    for owner in dict.fromkeys(by_id[rid].owner for rid in chosen if rid in added):
+        if any(by_id[rid].owner == owner and rid not in added for rid in chosen):
+            continue
+        candidates = [r for r in records if r.owner == owner and r.id not in added and not too_similar(r)]
+        if candidates:
+            choose(max(candidates, key=lambda r: relevance(r.id) + boost(r.id) + action(r.id)).id)
+
     # --- order within each employer/project ------------------------------------------------------
     selected: dict[str, list[str]] = {}
     position = {r.id: i for i, r in enumerate(profile.experience_bank)}
@@ -699,7 +708,7 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
             if mine and mine <= seen and rid not in protected:
                 redundant.add(rid)
             seen |= mine
-        selected[owner] = [i for i in ids if i not in redundant] + [i for i in ids if i in redundant]
+        selected[owner] = sorted(ids, key=lambda rid: (rid in added, rid in redundant))
     for rid in redundant:
         value[rid] -= 2.5
 
@@ -809,18 +818,27 @@ def named_skills(profile: Profile, p: Plan) -> list[str]:
     return out
 
 
-def working_profile(profile: Profile, p: Plan) -> Profile:
-    """The profile as this job's resume should see it: each employer's and project's bullets are the selected
-    records, in order. IDs stay in the plan, never in the text."""
+def working_profile(profile: Profile, p: Plan, added_ids: set[str] | None = None) -> Profile:
+    """The selected bank records, in résumé order, with original profile evidence when needed."""
+    from app.bank import is_placeholder
+    from app.resume_duplicates import same_accomplishment
+
     by_id = {r.id: r for r in profile.experience_bank}
-    exps = []
-    for e in profile.experience:
-        ids = p.selected.get(e.company, [])
-        exps.append(e.model_copy(update={"highlights": [by_id[i].text for i in ids] or e.highlights}))
-    projects = []
-    for pr in profile.projects:
-        ids = p.selected.get(pr.name, [])
-        projects.append(pr.model_copy(update={"highlights": [by_id[i].text for i in ids]}))
+
+    def highlights(owner, saved):
+        ids = p.selected.get(owner, [])
+        selected = [by_id[i].text for i in ids]
+        if added_ids and ids and all(i in added_ids for i in ids):
+            existing = next((text for text in saved if not is_placeholder(text)
+                             and not any(same_accomplishment(text, new) for new in selected)), None)
+            if existing:
+                return [existing, *selected]
+        return selected
+
+    exps = [e.model_copy(update={"highlights": highlights(e.company, e.highlights) or e.highlights})
+            for e in profile.experience]
+    projects = [pr.model_copy(update={"highlights": highlights(pr.name, pr.highlights or [pr.description])})
+                for pr in profile.projects]
     return profile.model_copy(update={"experience": exps, "projects": projects})
 
 

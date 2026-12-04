@@ -56,6 +56,15 @@ def test_least_relevant_bullets_go_first():
     assert r.experience[0].bullets[-1].source_id == "AG013"    # the most relevant one survived, though listed last
 
 
+def test_page_trimming_preserves_an_established_lead_before_added_bullets():
+    resume = big_resume(roles=(4,), project=0, groups=2)
+    role = resume.experience[0]
+    first, *added = [bullet.source_id for bullet in role.bullets]
+    scores = {rid: 100 + i for i, rid in enumerate(added)}
+    layout.fit(resume, scores, budget_override=0, min_bullets=[2], added_ids=set(added))
+    assert [bullet.source_id for bullet in role.bullets] == [first, added[-1]]
+
+
 def test_a_short_resume_is_left_alone():
     r = big_resume(roles=(3, 2), project=2, groups=2)
     before = r.model_dump()

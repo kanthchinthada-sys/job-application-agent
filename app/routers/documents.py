@@ -289,7 +289,8 @@ def verified_evidence(document_id: Id, body: EvidenceEdit, conn: Conn):
             review["layout"] = {"measured": True, "printed_pages": pages, "estimated_pages": pages,
                                 "max_pages": layout.MAX_PAGES, "fits": pages <= layout.MAX_PAGES}
         saved = repository.add_document(conn, doc.application_id, "resume", doc.question, content,
-                                        "user_edit", None, review, dedupe_key=approval)
+                                        "user_edit", None, review, dedupe_key=approval,
+                                        resume_record_id=edit.record.id)
     return {"approval": approval, "keyword": body.keyword, "record_id": edit.record.id, "owner": edit.record.owner,
             "text": edit.record.text, "replaces": edit.previous, "before": before, "after": after,
             "printed_pages": pages, "warnings": warnings, "document": saved}

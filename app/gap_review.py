@@ -331,7 +331,7 @@ def confirm(conn, suggestion_id: int, owner_name: str, text: str, in_transaction
             existing = existing or staged
             rid = existing.id
             if existing.status != "verified":
-                records = [r.model_copy(update={"text": text, "status": "verified", "status_note": note})
+                records = [r.model_copy(update={"text": text, "status": "verified", "status_note": note, "added_for_resume": True})
                            if r.id == rid else r for r in records]
         else:
             used = {r.id for r in records}
@@ -339,7 +339,7 @@ def confirm(conn, suggestion_id: int, owner_name: str, text: str, in_transaction
             if rid is None:
                 raise ConflictError("The experience bank has no free IDs for additional technical gap records.")
             records = [*records, BankRecord(id=rid, text=text, owner=owner, owner_kind=kind,
-                                           group=None if use_related else skill, status="verified", status_note=note)]
+                                           group=None if use_related else skill, status="verified", status_note=note, added_for_resume=True)]
         if records is not profile.experience_bank:
             repository.save_profile(conn, profile.model_copy(update={"experience_bank": records}), commit=False)
         aid = app_row["id"] if app_row else repository.create_application(
@@ -772,7 +772,7 @@ def stage_review(conn, suggestion_id, llm, proposal=None, *, rewrite=False):
             if rid is None:
                 raise ConflictError("The experience bank has no free IDs for additional review drafts.")
             existing = BankRecord(id=rid, owner=owner, owner_kind=owners[owner], group=skill, text=text,
-                                  status="unverified", status_note=note)
+                                  status="unverified", status_note=note, added_for_resume=True)
             repository.save_profile(conn, profile.model_copy(update={"experience_bank": [*records, existing]}), commit=False)
         conn.execute("UPDATE gap_suggestions SET record_id=? WHERE id=?", (existing.id, suggestion_id))
         conn.commit()

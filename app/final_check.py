@@ -44,12 +44,13 @@ def page_text(rendered_html: str) -> str:
 
 
 def check_resume(resume, profile, job, priorities: list[dict] | None = None,
-                 render=None, recent_ai_ids=()) -> dict:
+                 render=None, recent_ai_ids=(), added_ids: set[str] | None = None) -> dict:
     """Check (and where safe, fix) a tailored resume in place. Returns {problems, fixed, first_third}."""
     from app import bank, core_skills
     from app.resume_duplicates import same_accomplishment
     from app.resume_render import project_points
 
+    added_ids = bank.added_record_ids(profile) | (added_ids or set())
     problems: list[str] = []
     fixed: list[str] = []
 
@@ -169,7 +170,7 @@ def check_resume(resume, profile, job, priorities: list[dict] | None = None,
                 pos = ids.index(rid)
                 pinned = ri == 0 and bool(set(recent_ai_ids).intersection(
                     role.bullets[0].source_ids or [ids[0]]))
-                if pos > 0 and not pinned:
+                if pos > 0 and not pinned and not role.bullets[pos].cites(added_ids):
                     role.bullets.insert(0, role.bullets.pop(pos))
                     fixed.append(f"Moved the strongest evidence for \"{lead['ask'][:60]}\" ({rid}) to the top of "
                                  f"{role.company}")

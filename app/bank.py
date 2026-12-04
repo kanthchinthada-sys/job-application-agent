@@ -244,7 +244,8 @@ def merge(existing: list[BankRecord], new: list[BankRecord]) -> list[BankRecord]
     for r in new:
         prev = old.pop(r.id, None)
         if prev is not None:
-            r = r.model_copy(update={"status": prev.status, "status_note": prev.status_note})
+            r = r.model_copy(update={"status": prev.status, "status_note": prev.status_note,
+                                     "added_for_resume": was_added_for_resume(prev)})
         out.append(r)
     return out + list(old.values())
 
@@ -274,6 +275,17 @@ def has_unfilled_details(text: str) -> bool:
 
 def verified(profile: Profile) -> list[BankRecord]:
     return [r for r in profile.experience_bank if r.status == "verified" and not is_placeholder(r.text)]
+
+
+_ADDED_NOTES = {"Added by you", "Confirmed from technical gap review", "Confirmed related experience"}
+
+
+def was_added_for_resume(record: BankRecord) -> bool:
+    return record.added_for_resume or record.status_note in _ADDED_NOTES
+
+
+def added_record_ids(profile: Profile) -> set[str]:
+    return {record.id for record in profile.experience_bank if was_added_for_resume(record)}
 
 
 def bank_profile(profile: Profile) -> Profile:

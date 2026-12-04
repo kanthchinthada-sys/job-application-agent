@@ -118,6 +118,9 @@ class Bullet(BaseModel):
     source_id: str | None = None         # experience-bank record (internal; never printed)
     source_ids: list[str] = []           # every record a combined bullet rests on (internal; never printed)
 
+    def cites(self, record_ids: set[str]) -> bool:
+        return self.source_id in record_ids or not record_ids.isdisjoint(self.source_ids)
+
 
 class Role(BaseModel):
     company: str
@@ -145,6 +148,21 @@ class TailoredResume(BaseModel):
     achievements: list[str]
     print_layout: Literal["standard", "compact"] | None = None
     page_break_before_role: int | None = None
+
+
+def place_added_bullets_later(resume: TailoredResume, added_ids: set[str]) -> None:
+    if not added_ids:
+        return
+    for role in resume.experience:
+        role.bullets.sort(key=lambda bullet: bullet.cites(added_ids))
+    for project in resume.projects:
+        highlights = project.get("highlights") or []
+        ids = project.get("highlight_ids") or []
+        if ids and len(ids) == len(highlights):
+            ordered = sorted(zip(ids, highlights), key=lambda pair: pair[0] in added_ids)
+            project["highlight_ids"] = [rid for rid, _ in ordered]
+            project["highlights"] = [text for _, text in ordered]
+
 
 
 def _relevance(text: str, skill_words: set[str], desc_words: set[str]) -> int:
@@ -1571,7 +1589,7 @@ def _job_block(job: JobOut) -> str:
             f"What the posting asks for:\n{focus_text(job.description)}")
 
 
-def _prefit_drops(profile: Profile, job: JobOut, plan, selection, source_of: dict[str, str]) -> set[str]:
+def _prefit_drops(profile: Profile, job: JobOut, plan, selection, source_of: dict[str, str], added_ids: set[str]) -> set[str]:
     """Record ids of the bullets that won't fit on the pages, from the fast page estimate on your original wording
     (the same rules as the final, measured fit). The estimate is cautious, so this errs towards keeping."""
     try:
@@ -1593,7 +1611,8 @@ def _prefit_drops(profile: Profile, job: JobOut, plan, selection, source_of: dic
         report = layout.fit(draft, plan.scores,
                             ai_or_fde=bool({"FDE", "AI Test/Evaluation", "AI/ML Engineer"} & set(plan.role_types[:2])),
                             min_bullets=profile.resume_settings.min_bullets,
-                            protect=job.required_skills + job.preferred_skills + sel.named_skills(profile, plan))
+                            protect=job.required_skills + job.preferred_skills + sel.named_skills(profile, plan),
+                            added_ids=added_ids)
         return {x for x in report.get("removed_bullets", []) if x in plan.scores}
     except Exception:                       # never let an estimate stop the resume: reword everything
         return set()
@@ -1607,13 +1626,15 @@ def _usable_skills(job: JobOut) -> JobOut:
     return job.model_copy(update={"required_skills": req, "preferred_skills": pref})
 
 
-def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut, scores=None, protect=None) -> dict:
+def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut, scores=None, protect=None,
+                          added_ids: set[str] | None = None) -> dict:
     from app import core_skills, final_check, linefit
     from app.resume_render import project_points, render
     from app.resume_duplicates import printed_bullets, same_accomplishment
 
     scores = scores or {}
     floors = layout.strict_role_minimums(profile)
+    added_ids = bank.added_record_ids(profile) | (added_ids or set())
     own = {(r.company, r.start_date): r for r in profile.experience}
     records = sorted(bank.verified(profile), key=lambda r: -scores.get(r.id, 0))
     printed = list(printed_bullets(resume))
@@ -1660,6 +1681,7 @@ def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut,
                 break
         resume.skills = list(dict.fromkeys([*resume.skills, *(s for g in resume.skill_groups for s in g["skills"])]))
 
+    place_added_bullets_later(resume, added_ids)
     remaining = layout.MAX_PROJECT_POINTS
     for project in resume.projects:
         points = project_points(project)
@@ -1698,7 +1720,7 @@ def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut,
                 resume.summary = text
                 resume.summary_source = "profile_evidence"
             break
-    return layout.fit_strict(resume, profile, measure, scores, protect)
+    return layout.fit_strict(resume, profile, measure, scores, protect, added_ids=added_ids)
 
 
 def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
@@ -1715,9 +1737,10 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     plan = None
     source_of: dict[str, str] = {}          # bullet text -> bank record ID
     keep_exact: set[str] = set()            # bullets with a caveat or wording just confirmed by the candidate
+    priority_ids = tuple(dict.fromkeys((*confirmed_gap_ids, *coverage_record_ids)))
+    added_ids = bank.added_record_ids(profile) | set(priority_ids)
     if bank.verified(profile):
         # Experience bank: choose the evidence for this job first, then write around it.
-        priority_ids = tuple(dict.fromkeys((*confirmed_gap_ids, *coverage_record_ids)))
         plan = sel.plan(profile, job, priority_ids) if priority_ids else shared_plan or sel.plan(profile, job)
         records = {r.id: r for r in profile.experience_bank}
         for ids in plan.selected.values():
@@ -1725,7 +1748,7 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
                 source_of[records[rid].text] = rid
                 if records[rid].caveat or rid in confirmed_gap_ids:
                     keep_exact.add(records[rid].text)
-        profile = sel.working_profile(profile, plan)
+        profile = sel.working_profile(profile, plan, added_ids)
         selection = [(i, list(e.highlights), 0) for i, e in enumerate(profile.experience)]
     else:
         selection = select_bullets(profile, job)
@@ -1736,7 +1759,7 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     lap("job analysis + evidence selection")
     # --- reword selected bullets (one AI call), then verify each one ---
     # Bullets the page fitting will drop anyway are not sent for rewording: less for the model to write.
-    wont_print = _prefit_drops(profile, job, plan, selection, source_of) if plan is not None and not exact_lines else set()
+    wont_print = _prefit_drops(profile, job, plan, selection, source_of, added_ids) if plan is not None and not exact_lines else set()
     ids: dict[str, str] = {}
     lines = []
     skipped = 0
@@ -1863,9 +1886,14 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
         summary, summary_notes = compose_summary(llm, profile, job, selection, support, answers=summary_answers,
                                                  plan=plan, checks=summary_checks)
         source, moved = "composed", []
-    move_from_roles = set(moved) - set(plan.recent_ai_ids if plan else [])
+    move_from_roles = set(moved) - set(plan.recent_ai_ids if plan else []) - added_ids
     for role in roles:
-        role.bullets = [x for x in role.bullets if x.source_id not in move_from_roles]
+        lead = None
+        if move_from_roles and any(bullet.cites(added_ids) for bullet in role.bullets):
+            established = [bullet for bullet in role.bullets if not bullet.cites(added_ids)]
+            if established and all(bullet.source_id in move_from_roles for bullet in established):
+                lead = established[0]
+        role.bullets = [bullet for bullet in role.bullets if bullet is lead or bullet.source_id not in move_from_roles]
     # A summary sentence condenses 1-2 of your bullets, so check it against those bullets together.
     # Every line you wrote yourself counts as evidence: your bullets, projects and verified experience records.
     own_lines = ([h for e in profile.experience for h in e.highlights] + [h for p in profile.projects for h in p.highlights]
@@ -1951,11 +1979,12 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     from app.resume_render import render as render_resume
     protect = (job.required_skills + job.preferred_skills + [k["keyword"] for k in keywords_added]
                + (sel.named_skills(profile, plan) if plan is not None else []))
+    place_added_bullets_later(resume, added_ids)
     page_fit = {} if strict else layout.fit_measured(resume, lambda r: render_resume(r, job.title, job.company),
                                    plan.scores if plan is not None else None,
                                    ai_or_fde=bool(plan and {"FDE", "AI Test/Evaluation", "AI/ML Engineer"} & set(plan.role_types[:2])),
                                    min_bullets=profile.resume_settings.min_bullets,
-                                   protect=protect)
+                                   protect=protect, added_ids=added_ids)
     lap("page fitting (2 pages, browser)")
     # lines that would print with big gaps between words: reorder/extend skill lines, re-length bullets honestly
     from app import linefit
@@ -1981,9 +2010,9 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     from app import final_check
     final_review = final_check.check_resume(resume, profile, job, plan.priorities if plan is not None else None,
                                             render=lambda r: render_resume(r, job.title, job.company),
-                                            recent_ai_ids=plan.recent_ai_ids if plan else ())
+                                            recent_ai_ids=plan.recent_ai_ids if plan else (), added_ids=added_ids)
     if strict:
-        page_fit = enforce_strict_layout(resume, saved_profile, job, plan.scores if plan else None, protect)
+        page_fit = enforce_strict_layout(resume, saved_profile, job, plan.scores if plan else None, protect, added_ids)
         source = resume.summary_source
     if confirmed_gap_ids:
         printed_ids = {rid for role in resume.experience for b in role.bullets for rid in [b.source_id, *b.source_ids]}

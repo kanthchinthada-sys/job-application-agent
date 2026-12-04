@@ -1,7 +1,7 @@
 import json
 from contextlib import closing
 
-from app import database, repository, resume_pdf_review
+from app import database, gap_review, repository, resume_pdf_review
 
 
 def _draft(client, db_path, profile, make_job, job=None):
@@ -54,7 +54,12 @@ def test_verified_match_preview_revalidates_approval_and_keeps_versions(client, 
     saved = client.post(evidence, json=payload).raise_for_status().json()["document"]
     assert saved["version"] == 2
     assert saved["review"]["facts_used"] == ["EX01"]
-    assert json.loads(saved["content"])["experience"][0]["bullets"][0]["text"] == preview["text"]
+    previous = json.loads(doc.content)["experience"][0]["bullets"]
+    bullets = json.loads(saved["content"])["experience"][0]["bullets"]
+    assert [b["text"] for b in bullets] == [b["text"] for b in previous] + [preview["text"]]
+    with closing(database.connect(db_path)) as conn:
+        job_id = repository.get_application(conn, doc.application_id).job_id
+        assert gap_review.approved_record_ids(conn, job_id) == ("EX01",)
     assert client.post(evidence, json=payload).raise_for_status().json()["document"]["id"] == saved["id"]
     assert len(client.get(f"/applications/{doc.application_id}/documents").json()) == 2
     assert not fake_llm.calls
@@ -85,6 +90,9 @@ def test_one_batch_adds_old_verified_evidence_and_new_confirmed_evidence(client,
     assert [doc["version"] for doc in versions] == [2, 1]
     coverage = client.get(f"/documents/{versions[0]['id']}/technical-coverage").raise_for_status().json()
     assert coverage["score"] == 100 and all(row["placement"] == "bullet" for row in coverage["rows"])
+    bullets = json.loads(versions[0]["content"])["experience"][0]["bullets"]
+    assert not set(accepted["record_ids"]).intersection(bullets[0]["source_ids"] + [bullets[0]["source_id"]])
+    assert set(accepted["record_ids"]) <= {bullet["source_id"] for bullet in bullets[1:]}
 
 
 def test_pdf_check_reports_keyword_and_reading_order_loss(client, db_path, profile_data, make_job, monkeypatch):

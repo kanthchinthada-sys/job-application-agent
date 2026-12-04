@@ -1,5 +1,7 @@
 """The shared workflow for every application: one evidence selection for both documents, role-type emphasis,
 two letter examples, and the final check before handing back (fictional data)."""
+import pytest
+
 from app import drafting, final_check, scorecard, selection, tailoring
 from app.bank import bank_profile
 from app.schemas import JobOut
@@ -186,7 +188,8 @@ def test_a_sentence_saying_why_an_example_matters_needs_no_record():
     assert not drafting.is_relevance_sentence("I built the framework.", j)
 
 
-def test_the_final_check_fixes_what_a_recruiter_would_catch():
+@pytest.mark.parametrize("added_ids,expected_first", [(set(), "CH04"), ({"CH04"}, None)])
+def test_the_final_check_fixes_what_a_recruiter_would_catch(added_ids, expected_first):
     p = with_bank()
     plan = selection.plan(p, SDET_JOB)
     resume = tailoring.TailoredResume(
@@ -203,13 +206,14 @@ def test_the_final_check_fixes_what_a_recruiter_would_catch():
                      tailoring.Bullet(text="Validated upgrades (fictional).", original="x", changed=False,
                                       source_id="CH04")]
     lead = [{"ask": "Kubernetes", "kind": "required", "match": "direct", "records": ["CH04"], "main": True}]
-    report = final_check.check_resume(resume, p, SDET_JOB, lead)
+    report = final_check.check_resume(resume, p, SDET_JOB, lead, added_ids=added_ids)
     texts = [b.text for b in first.bullets]
-    assert "Write something with AI" not in texts and first.bullets[0].source_id == "CH04"      # moved up
+    assert "Write something with AI" not in texts and first.bullets[0].source_id == expected_first
     assert "Ran release suites." in texts                                                     # one sentence
     assert resume.summary == "Built Java test automation (fictional)."                         # no repeat, no placeholder
     assert "Oracle" not in resume.skill_groups[0]["skills"]                                     # not a CI/CD tool
     assert report["first_third"]["record"] == "CH04"
+    assert report["first_third"]["where"].endswith("bullet 2" if added_ids else "bullet 1")
 
 
 def test_the_final_check_reads_the_letter_opening():

@@ -114,6 +114,7 @@ class BankRecord(StrictModel):
     status: RecordStatus = "unverified"
     status_note: LongText | None = None     # why it has this status
     caveat: LongText | None = None          # measurement context or scope that must be kept (e.g. "design only")
+    added_for_resume: bool = False          # added through résumé evidence or skill-gap review
 
 
 class Education(StrictModel):

@@ -122,7 +122,9 @@ def set_status(record_id: str, body: StatusUpdate, conn: Conn):
                 if bank.is_placeholder(text) or bank.has_unfilled_details(text):
                     raise ConflictError("This draft is incomplete. Finish the bullet before verifying it.")
             bank_records[index] = record.model_copy(update={"text": text, "status": body.status,
-                                                            "status_note": body.status_note})
+                                                            "status_note": body.status_note,
+                                                            "added_for_resume": bank.was_added_for_resume(record)
+                                                            or bank.is_review_draft(record.text)})
             repository.save_profile(conn, profile.model_copy(update={"experience_bank": bank_records}), commit=False)
             return bank_records[index]
         raise NotFoundError(f"No experience record {record_id}.")
@@ -158,7 +160,7 @@ def add_experience_line(body: ExperienceLine, conn: Conn):
         rid = next(f"ME{n:02d}" for n in range(1, 1000) if f"ME{n:02d}" not in used)
         update["experience_bank"] = list(profile.experience_bank) + [BankRecord(
             id=rid, text=body.text, owner=owner, owner_kind="experience" if exp else "project",
-            group=body.skill or None, status="verified", status_note="Added by you")]
+            group=body.skill or None, status="verified", status_note="Added by you", added_for_resume=True)]
     elif exp:
         update["experience"] = [e.model_copy(update={"highlights": e.highlights + [body.text]}) if e is exp else e
                                 for e in profile.experience]
