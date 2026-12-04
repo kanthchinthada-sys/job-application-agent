@@ -185,7 +185,7 @@ def test_summary_sentence_with_added_claim_falls_back_to_your_wording(client, fa
     assert not any("written without AI" in w for w in doc["review"]["warnings"])
 
 
-def test_one_unbacked_summary_sentence_is_left_out_not_the_whole_summary(client, fake_llm, app_id, monkeypatch):
+def test_unsupported_and_repeated_summary_sentences_leave_the_distinct_summary(client, fake_llm, app_id, monkeypatch):
     from app import tailoring
     own = "QA engineer working on payments (FICTIONAL)."
     good = "Built a pytest suite for a payments API used by three internal teams."
@@ -195,7 +195,8 @@ def test_one_unbacked_summary_sentence_is_left_out_not_the_whole_summary(client,
     doc = make_resume(client, app_id).json()
     resume = json.loads(doc["content"])
     assert resume["summary_source"] == "composed"
-    assert good in resume["summary"] and "cost optimization" not in resume["summary"]
+    assert resume["summary"] == own
+    assert any(bullet["text"] == good for role in resume["experience"] for bullet in role["bullets"])
     assert any("left out" in n for n in doc["review"]["notes"])
 
 

@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from app import ats, bank, resume_render, tailoring, technical_requirements
 from app.errors import ConflictError
+from app.resume_duplicates import same_accomplishment
 from app.schemas import BankRecord, JobOut, Profile
 
 
@@ -61,10 +62,31 @@ def _destination(resume: tailoring.TailoredResume, record: BankRecord):
     return projects[0] if len(projects) == 1 else None
 
 
-def _options(resume, records: list[BankRecord], terms: tuple[str, ...]) -> list[EvidenceOption]:
+def _printed_evidence(resume: tailoring.TailoredResume):
+    printed = []
+    for role in resume.experience:
+        for bullet in role.bullets:
+            ids = set(bullet.source_ids) | ({bullet.source_id} if bullet.source_id else set())
+            printed.append((bullet.text, role, ids, bullet.original))
+    for project in resume.projects:
+        ids = project.get("highlight_ids", [])
+        for i, text in enumerate(resume_render.project_points(project)):
+            printed.append((text, project, {ids[i]} if i < len(ids) and ids[i] else set(), text))
+    printed.extend((text, None, set(), text) for text in resume.achievements + resume_render._sentences(resume.summary))
+    return printed
+
+
+def _options(resume, records: list[BankRecord], terms: tuple[str, ...], printed) -> list[EvidenceOption]:
     choices = []
     for record in records:
-        if record.caveat or not _destination(resume, record) or not _mentions(record.text, terms):
+        target = _destination(resume, record)
+        if record.caveat or target is None or not _mentions(record.text, terms):
+            continue
+        if any(same_accomplishment(record.text, option.text) for option in choices):
+            continue
+        if any(same_accomplishment(record.text, text) or same_accomplishment(record.text, original)
+               for text, owner, ids, original in printed
+               if not (owner is target and (ids == {record.id} or (not ids and original == record.text)))):
             continue
         choices.append(EvidenceOption(record_id=record.id, owner=record.owner, text=record.text))
         if len(choices) == 3:
@@ -89,6 +111,7 @@ def analyze(resume: tailoring.TailoredResume, profile: Profile, job: JobOut) -> 
     mentions += [(label, "Certifications and Professional Development") for label in resume.certifications]
     mentions += [(label, "Achievements") for label in resume.achievements]
     records = bank.verified(profile)
+    printed = _printed_evidence(resume)
     profile_text = tailoring.profile_text(profile)
     rows = []
     for item in technical_requirements.for_job(job):
@@ -101,7 +124,7 @@ def analyze(resume: tailoring.TailoredResume, profile: Profile, job: JobOut) -> 
                 row.evidence, row.owner = hit
                 break
         if row.placement != "bullet":
-            row.options = _options(resume, records, terms)
+            row.options = _options(resume, records, terms, printed)
         if row.placement == "gap":
             if row.options:
                 row.placement = "verified"

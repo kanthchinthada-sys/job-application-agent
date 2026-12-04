@@ -249,23 +249,37 @@ def test_prepare_and_each_generate_action_use_the_writer_and_keep_earlier_versio
         assert not re.search(r"\b(CH|NB|FF|TL|PR|FDE)\d{2}\b", printed)              # no record IDs on the page
 
 
-def test_near_duplicate_edited_bullets_and_project_points_are_removed():
+def test_deduplication_spans_employers_projects_achievements_and_summary():
     from app import final_check
     from app.tailoring import Bullet
-    from app.resume_duplicates import same_accomplishment
+    from app.resume_duplicates import printed_bullets, same_accomplishment
 
-    text = ("Ran {tool} load tests against distributed APIs, measuring response times and error rates "
-            "during sustained traffic.")
-    older = text.format(tool="JMeter")
-    variant = text.format(tool="Gatling")
+    template = ("Completed a technical validation exercise with {skill}, checking expected behavior against "
+                "requirements and documenting issues that needed follow-up.")
+    first = template.format(skill="evaluation frameworks")
+    second = template.format(skill="model evaluation")
     distinct = "Validated Helm rollbacks with readiness checks and verified application recovery across supported releases."
+    project = "Built a search index with fuzzy matching for archived incident reports."
+    overview = "Quality engineer with experience in distributed services and release validation."
     resume, _ = _resume(FakeCloud())
-    resume.experience[0].bullets = [Bullet(text=item, original=item, changed=False) for item in (older, variant, distinct)]
-    resume.summary = f"{older} {variant} {distinct}"
-    resume.projects = [{"name": "Example project", "highlights": [older, variant, distinct],
-                        "highlight_ids": ["EX01", "EX02", "EX03"]}]
+    resume.experience[0].bullets = [Bullet(text=first, original=first, changed=False)]
+    resume.experience[1].bullets = [
+        Bullet(text=second, original=second, changed=False),
+        Bullet(text=first, original=distinct, changed=True),
+    ]
+    resume.summary = f"{first} {overview} {overview}"
+    resume.projects = [{"name": "Example project", "highlights": [second, project],
+                        "highlight_ids": ["EX01", "EX02"]},
+                       {"name": "Example archive", "description": first}]
+    resume.achievements = [project]
+
     final_check.check_resume(resume, with_bank(), SDET_JOB)
-    assert [b.text for b in resume.experience[0].bullets] == [older, distinct]
-    assert resume.summary == f"{older} {distinct}"
-    assert resume.projects[0]["highlight_ids"] == ["EX01", "EX03"]
-    assert same_accomplishment(older, variant) and not same_accomplishment(older, distinct)
+
+    assert [b.text for b in resume.experience[0].bullets] == [first]
+    assert [b.text for b in resume.experience[1].bullets] == [distinct]
+    assert resume.summary == overview
+    assert resume.projects[0]["highlight_ids"] == ["EX02"]
+    assert not resume.projects[1]["description"]
+    assert not resume.achievements
+    assert list(printed_bullets(resume)).count(first) == 1
+    assert same_accomplishment(first, second) and not same_accomplishment(first, distinct)

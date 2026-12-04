@@ -119,8 +119,11 @@ def _words(text: str) -> set[str]:
 
 def _copies(text: str, others: list[str], share: float = 0.8) -> bool:
     """The line says (nearly) word for word what another printed line says, or carries another line inside it."""
+    from app.resume_duplicates import same_accomplishment
+
     w = _words(text)
-    return bool(w) and any(len(w & ow) / len(w) >= share or len(w & ow) / len(ow) >= 0.85
+    return bool(w) and any(same_accomplishment(text, o) or len(w & ow) / len(w) >= share
+                           or len(w & ow) / len(ow) >= 0.85
                            for o in others if o and (ow := _words(o)))
 
 

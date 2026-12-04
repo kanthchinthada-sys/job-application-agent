@@ -243,6 +243,7 @@ export interface GapSuggestion {
   draft_is_related?: boolean;
   record_id?: string | null;
   review_text?: string | null;
+  superseded_texts?: string[];
 }
 
 export interface VerifiedGapEvidence { keyword: string; options: VerifiedEvidence[]; }

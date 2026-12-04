@@ -485,6 +485,15 @@ def test_added_job_gap_review_refreshes_after_a_skill_edit(ui: Page):
 def test_gap_review_validates_the_whole_batch_and_generates_only_once(ui: Page):
     save_profile(ui)
     skills = ["Cypress", "Gatling", "Datadog", "Prometheus", "Grafana", "Alerting", "Redis"]
+    examples = {
+        "Cypress": "Automated the checkout confirmation flow with Cypress and verified expired payment messages.",
+        "Gatling": "Ran Gatling load tests on the inventory API to measure response times when stock changed.",
+        "Datadog": "Investigated worker restarts in Datadog and correlated log timestamps with queue failures.",
+        "Prometheus": "Compared Prometheus scrape metrics against service health checks to isolate missing telemetry.",
+        "Grafana": "Built Grafana dashboards to track background job durations and identify delayed tasks.",
+        "Alerting": "Configured alerting for backup failures and verified that test events reached the on-call channel.",
+        "Redis": "Tested Redis cache expiry and checked that the application fetched fresh inventory after invalidation.",
+    }
     job = ui.request.post("/jobs", data={"title": "SDET", "company": "Example Shop (fictional)",
         "description": "Required qualifications:\n- " + "\n- ".join(skills), "required_skills": skills}).json()
     aid = ui.request.post("/applications", data={"job_id": job["id"]}).json()["id"]
@@ -498,7 +507,7 @@ def test_gap_review_validates_the_whole_batch_and_generates_only_once(ui: Page):
     line = "Ran load tests for the checkout API to compare release performance."
     invalid = {"Cypress", "Gatling"}
     for skill, row in editors.items():
-        bullet = line if skill in invalid else f"Used {skill} to validate checkout reliability before each release."
+        bullet = line if skill in invalid else examples[skill]
         row.get_by_label("Employer or project").select_option("Example Corp (fictional)")
         row.get_by_role("textbox").fill(bullet)
         row.get_by_role("switch").check()
@@ -515,7 +524,7 @@ def test_gap_review_validates_the_whole_batch_and_generates_only_once(ui: Page):
     for row in editors.values():
         expect(row.get_by_role("switch")).to_be_checked()
     for skill in invalid:
-        editors[skill].get_by_role("textbox").fill(f"Used {skill} to validate checkout reliability before each release.")
+        editors[skill].get_by_role("textbox").fill(examples[skill])
         expect(editors[skill].get_by_role("switch")).not_to_be_checked()
         editors[skill].get_by_role("switch").check()
     ui.get_by_role("button", name="Generate résumé with 7 selected bullets").click()
@@ -526,7 +535,7 @@ def test_gap_review_validates_the_whole_batch_and_generates_only_once(ui: Page):
     assert [d["version"] for d in versions] == [2, 1]
     confirmed = [r["text"] for r in ui.request.get("/profile").json()["experience_bank"]
                  if r["status"] == "verified" and r["status_note"] == "Confirmed from technical gap review"]
-    assert sorted(confirmed) == sorted(f"Used {skill} to validate checkout reliability before each release." for skill in skills)
+    assert sorted(confirmed) == sorted(examples.values())
 
 
 def test_suggest_a_bullet_and_accept_without_typing(ui: Page):

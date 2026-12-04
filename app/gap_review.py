@@ -4,6 +4,7 @@ import re
 import sqlite3
 
 from app import bank, core_skills, evidence, technical_requirements
+from app.resume_duplicates import printed_bullets, same_accomplishment
 from app.vocabulary import find_terms
 
 _EXAMPLE = {
@@ -56,7 +57,7 @@ _DRAFTS = {
 # Which jobs have had their gaps worked out, and by which version of the review. A job saved before gap review
 # existed (or reviewed by an older version) is reviewed again the first time it is opened (ensure); it takes under
 # a second. Raise REVIEW_VERSION when the rules or the prompts change.
-REVIEW_VERSION = 12
+REVIEW_VERSION = 13
 _RUNS = """CREATE TABLE IF NOT EXISTS gap_review_runs (
     job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, synced_at TEXT NOT NULL,
     version INTEGER NOT NULL DEFAULT 1, source_key TEXT NOT NULL DEFAULT '')"""
@@ -213,13 +214,31 @@ def list_suggestions(conn, job_id: int | None = None) -> list[dict]:
              JOIN jobs j ON j.id=s.job_id WHERE s.state='pending'"""
     where = " AND s.job_id=?" if job_id is not None else ""
     rows = [dict(row) for row in conn.execute(sql + where + " ORDER BY s.id DESC", () if job_id is None else (job_id,))]
+    reviews = {}
     if any(row["record_id"] for row in rows):
-        drafts = {r.id: r.text for r in repository.get_profile(conn).experience_bank
-                  if r.status == "unverified" and bank.is_review_draft(r.text)}
-        for row in rows:
-            row["review_text"] = drafts.get(row["record_id"])
-            if row["review_text"] is None:
-                row["record_id"] = None
+        reviews = {r.id: r.text for r in repository.get_profile(conn).experience_bank
+                   if r.status == "unverified" and bank.is_review_draft(r.text)}
+    used_by_job = {}
+    for row in reversed(rows):
+        jid = row["job_id"]
+        if not row["draft_text"]:
+            continue
+        if jid not in used_by_job:
+            used_by_job[jid] = _resume_work(conn, jid)
+        used = used_by_job[jid]
+        draft = [text for text in (row["draft_text"], row["draft_basis"]) if text]
+        proposal = reviews.get(row["record_id"])
+        if any(_repeats_draft(text, used) for text in draft):
+            row["superseded_texts"] = [text for text in (row["draft_text"], proposal) if text]
+            row.update(draft_text=None, draft_owner=None, draft_note=None, draft_basis=None, draft_is_related=0)
+            proposal = None
+        elif proposal and _repeats_draft(proposal, used):
+            row["superseded_texts"] = [proposal]
+            proposal = None
+        used.extend(text for text in (row["draft_text"], row["draft_basis"], proposal) if text)
+        row["review_text"] = proposal
+        if proposal is None:
+            row["record_id"] = None
     return rows
 
 
@@ -238,8 +257,16 @@ def verified_options(conn, job_id: int) -> list[dict]:
         return []
     profile = repository.get_profile(conn)
     coverage = resume_match.analyze(resume, profile, job)
-    return [{"keyword": row.keyword, "options": row.options} for row in coverage.rows
-            if row.placement == "verified" and row.options]
+    used = [*printed_bullets(resume)]
+    suggestions = []
+    for row in sorted(coverage.rows, key=lambda row: not row.required):
+        if row.placement != "verified":
+            continue
+        options = [option for option in row.options if not _repeats_draft(option.text, used)]
+        if options:
+            suggestions.append({"keyword": row.keyword, "options": options})
+            used.append(options[0].text)
+    return suggestions
 
 
 def approved_record_ids(conn, job_id: int) -> tuple[str, ...]:
@@ -288,13 +315,22 @@ def confirm(conn, suggestion_id: int, owner_name: str, text: str, in_transaction
         existing = next((r for r in records if r.owner == owner and r.text.casefold() == text.casefold()), None)
         if existing and existing.status == "not_true":
             raise ConflictError("That statement was previously marked not true. Enter the corrected experience.")
+        similar = [record for record in bank.verified(profile) if same_accomplishment(text, record.text)]
+        if any(record.owner != owner for record in similar):
+            raise ConflictError("Similar work is documented under another employer or project. Describe what was distinct here.")
+        if similar:
+            matching = next((record for record in similar if use_related or technical_requirements.supports(
+                record.text, technical_requirements.options(skill))), None)
+            if matching is None:
+                raise ConflictError("This repeats a saved bullet. Describe the distinct work you did with this skill.")
+            existing = matching
         staged = None if use_related else next((r for r in records if r.id == row["record_id"] and r.owner == owner
                                                and r.status == "unverified" and bank.is_review_draft(r.text)), None)
         note = "Confirmed related experience" if use_related else "Confirmed from technical gap review"
         if existing or staged:
             existing = existing or staged
             rid = existing.id
-            if not use_related or existing.status != "verified":
+            if existing.status != "verified":
                 records = [r.model_copy(update={"text": text, "status": "verified", "status_note": note})
                            if r.id == rid else r for r in records]
         else:
@@ -420,6 +456,8 @@ Rules:
   Set related=false and based_on=[]. Write a complete hypothetical bullet in text showing how the requested
   skill could be used in that type of role. It will be labelled unverified for private review. Name no invented
   system, customer, result or accomplishment beyond the hypothetical task itself. Never leave text or owner empty.
+- Each bullet must describe distinct work. If a previous draft covered the same activity, choose different evidence.
+  Changing the tool, employer, or wording alone does not make a second accomplishment.
 - Never output placeholders, questions, or instructions to edit.
 - owner must be exactly one of the listed names; based_on lists the record IDs the bullet builds on.
 - why: one short sentence saying why this employer or project fits.
@@ -442,10 +480,41 @@ _DRAFT_SCHEMA = {
 
 def _columns(conn: sqlite3.Connection) -> None:
     have = {row[1] for row in conn.execute("PRAGMA table_info(gap_suggestions)")}
-    for column in ("draft_owner", "draft_text", "draft_note", "draft_is_related"):
+    for column in ("draft_owner", "draft_text", "draft_note", "draft_is_related", "draft_basis"):
         if column not in have:
             kind = "INTEGER NOT NULL DEFAULT 0" if column == "draft_is_related" else "TEXT"
             conn.execute(f"ALTER TABLE gap_suggestions ADD COLUMN {column} {kind}")
+
+
+_REPEATED_DRAFT = "This work is already on the résumé or another suggestion. Describe a different accomplishment."
+_NO_DISTINCT_DRAFT = "No distinct bullet was found for this skill. Add a different example of your work to review it."
+
+
+def _resume_work(conn, job_id: int) -> list[str]:
+    from pydantic import ValidationError
+    from app.resume_render import _sentences
+    from app.tailoring import TailoredResume
+
+    latest = _latest_resume(conn, job_id)
+    if latest is None:
+        return []
+    try:
+        resume = TailoredResume.model_validate_json(latest["content"])
+    except ValidationError:
+        return []
+    originals = [bullet.original for role in resume.experience for bullet in role.bullets]
+    return [*printed_bullets(resume), *_sentences(resume.summary), *originals]
+
+
+def _other_drafts(conn, row) -> list[str]:
+    peers = conn.execute("""SELECT draft_text, draft_basis FROM gap_suggestions
+                            WHERE job_id=? AND id!=? AND state='pending' AND draft_text IS NOT NULL""",
+                         (row["job_id"], row["id"]))
+    return [text for peer in peers for text in (peer["draft_text"], peer["draft_basis"]) if text]
+
+
+def _repeats_draft(text: str, existing: list[str]) -> bool:
+    return any(same_accomplishment(text, other) for other in existing)
 
 
 def _words(text: str) -> set[str]:
@@ -527,11 +596,21 @@ def _names_target(text, terms):
     return technical_requirements.mentions(text, terms) or any(ats.keyword_in(text, term) for term in terms)
 
 
-def _store_draft(conn, row, owner, text, note, related=False):
-    conn.execute("""UPDATE gap_suggestions SET draft_owner=?, draft_text=?, draft_note=?, draft_is_related=?,
-                    record_id=CASE WHEN draft_owner=? THEN record_id ELSE NULL END
-                    WHERE id=? AND state='pending'""", (owner, text, note, int(related), owner, row["id"]))
-    conn.commit()
+def _store_draft(conn, row, owner, text, note, related=False, basis=None):
+    from app.errors import ConflictError
+
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = _resume_work(conn, row["job_id"]) + _other_drafts(conn, row)
+        if _repeats_draft(text, existing) or (basis and _repeats_draft(basis, existing)):
+            raise ConflictError(_REPEATED_DRAFT)
+        changed = conn.execute(
+            """UPDATE gap_suggestions SET draft_owner=?, draft_text=?, draft_note=?, draft_is_related=?, draft_basis=?,
+               record_id=CASE WHEN draft_owner=? THEN record_id ELSE NULL END WHERE id=? AND state='pending'""",
+            (owner, text, note, int(related), basis, owner, row["id"]),
+        ).rowcount
+        if not changed:
+            raise ConflictError("This skill has already been reviewed. Refresh the list.")
     return dict(conn.execute("SELECT * FROM gap_suggestions WHERE id=?", (row["id"],)).fetchone())
 
 
@@ -581,9 +660,19 @@ def _review_problems(text, skill, source, profile, job):
 
 def _illustrative_bullet(skill: str) -> str:
     """A complete example for private review when the model cannot supply a usable draft."""
-    if _key(skill) in {"pytorch", "scikit-learn", "tensorflow", "mlflow"}:
-        return (f"Evaluated model predictions with {skill}, comparing outputs against expected labels "
-                "and documenting failure patterns for the next validation pass.")
+    examples = {
+        "salesforce": "Validated Salesforce case routing by checking assignment rules, permission boundaries, and failed record updates across test accounts.",
+        "sap": "Reconciled purchase order data exchanged with SAP, tracing mapping differences and duplicate document identifiers through the integration.",
+        "power bi": "Verified Power BI measures against source totals and tested how report filters affected the numbers displayed to users.",
+        "pytorch": "Checked PyTorch inference on batches of different sizes, inspecting prediction shapes and masking behavior on padded inputs.",
+        "scikit-learn": "Compared Scikit-Learn model predictions across cross-validation folds, reviewing classification errors for patterns across the held-out samples.",
+        "tensorflow": "Validated TensorFlow model exports by comparing predictions before and after serialization on a representative set of inputs.",
+        "mlflow": "Reviewed MLflow experiment runs to trace changes in evaluation results back to their parameter and dataset versions.",
+        "evaluation frameworks": "Designed test cases for evaluation frameworks that distinguish unsupported answers from failures to retrieve the right context.",
+        "model evaluation": "Compared expected and generated outputs during model evaluation, inspecting misclassified examples for patterns tied to input quality.",
+    }
+    if example := examples.get(_key(skill)):
+        return example
     category = core_skills.category_of(skill)
     if category == "Test automation":
         return (f"Expanded regression coverage with {skill}, checking expected and failure behavior "
@@ -621,7 +710,8 @@ def stage_review(conn, suggestion_id, llm, proposal=None, *, rewrite=False):
     profile = repository.get_profile(conn)
     existing = next((r for r in profile.experience_bank if r.id == row["record_id"]
                      and r.status == "unverified" and bank.is_review_draft(r.text)), None)
-    if existing and not rewrite:
+    duplicates = _resume_work(conn, row["job_id"]) + _other_drafts(conn, row)
+    if existing and not rewrite and not _repeats_draft(existing.text, duplicates):
         return existing
     source = row["draft_text"]
     job = repository.get_job(conn, row["job_id"])
@@ -641,7 +731,7 @@ def stage_review(conn, suggestion_id, llm, proposal=None, *, rewrite=False):
     illustrative = bank.REVIEW_PREFIX + _illustrative_bullet(skill)
     # A generated example is a separate hypothetical, so it need not match the neighboring verified bullet.
     basis = _illustrative_bullet(skill) if text == illustrative else source
-    if len(text) > 600 or _review_problems(text, skill, basis, profile, job):
+    if len(text) > 600 or _repeats_draft(text, duplicates) or _review_problems(text, skill, basis, profile, job):
         raise LLMOutputError("The AI did not return a usable conditional review bullet.")
 
     conn.execute("BEGIN IMMEDIATE")
@@ -659,12 +749,16 @@ def stage_review(conn, suggestion_id, llm, proposal=None, *, rewrite=False):
             raise ConflictError("The suggested employer or project is no longer in your profile.")
         eligible = [r for r in records if r.owner == owner and r.status == "unverified" and bank.is_review_draft(r.text)]
         linked = next((r for r in eligible if r.id == current["record_id"]), None)
+        other_reviews = [r.text for r in records if r.id != current["record_id"]
+                         and r.status == "unverified" and bank.is_review_draft(r.text)]
+        if _repeats_draft(text, other_reviews + _resume_work(conn, row["job_id"])):
+            raise LLMOutputError(_REPEATED_DRAFT)
         note = f"Unverified {skill} proposal from job review."
         if row["draft_is_related"]:
             note += f" Related evidence: {source}"
         existing = next((r for r in eligible if r.group and _key(r.group) == _key(skill) and r.text == text), None)
-        if not rewrite:
-            existing = linked or existing
+        if not rewrite and linked and linked.text == text:
+            existing = linked
         elif linked and not conn.execute(
             "SELECT 1 FROM gap_suggestions WHERE record_id=? AND id!=?", (linked.id, suggestion_id)
         ).fetchone():
@@ -723,7 +817,7 @@ def _check_related_acceptance(conn, row, owner, text):
         raise ConflictError("This related bullet no longer matches your saved work. Generate a fresh suggestion.")
 
 
-def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, rewrite=False) -> dict | None:
+def _related_draft(conn, llm, row, job, profile, candidates, label, terms, existing, *, rewrite=False) -> dict | None:
     """Write a usable bullet for adjacent work while keeping the named tool open as a gap."""
     from app import metrics
     from app.llm import LLMOutputError, LLMUnavailableError
@@ -734,7 +828,8 @@ def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, re
     for candidate in candidates:
         employer = (2 if candidate["name"] == latest else 1) if candidate["kind"] == "experience" else 0
         for record_id, text in candidate["lines"]:
-            if len(text) > 600 or bank.has_unfilled_details(text) or _names_target(text, terms):
+            if (len(text) > 600 or bank.has_unfilled_details(text) or _names_target(text, terms)
+                    or _repeats_draft(text, existing)):
                 continue
             if strength := technical_requirements.related_strength(text, terms):
                 sources.append((employer, record_id not in reviewed, strength,
@@ -761,6 +856,8 @@ def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, re
             break
         proposed = " ".join(str(result.get("text") or "").split())
         problems = _related_problems(proposed, support, profile, job, terms)
+        if _repeats_draft(proposed, existing):
+            problems.append(_REPEATED_DRAFT)
         if not problems:
             text = proposed
             candidate = " ".join(str(result.get("review_bullet") or "").split())
@@ -768,13 +865,15 @@ def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, re
                 break
             else:
                 problems = _review_problems(candidate, row["skill"], text, profile, job)
+            if not problems and _repeats_draft(candidate, existing):
+                problems = [_REPEATED_DRAFT]
             if not problems:
                 proposal = candidate
                 break
         retry = "\nUse the first saved line closely. Fix these issues: " + "; ".join(problems)
     note = f"{'AI-written bullet' if text != original else 'Saved bullet'} for related work. " \
            f"Direct experience with {label} remains unverified."
-    saved = _store_draft(conn, row, owner, text, note, related=True)
+    saved = _store_draft(conn, row, owner, text, note, related=True, basis=original)
     if not proposal:
         proposal = bank.REVIEW_PREFIX + _illustrative_bullet(row["skill"])
     return _stage_generated_review(conn, llm, saved, proposal, rewrite=rewrite)
@@ -789,11 +888,17 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
     row = conn.execute("SELECT * FROM gap_suggestions WHERE id=? AND state='pending'", (suggestion_id,)).fetchone()
     if not row:
         raise NotFoundError("That technical gap is no longer on your review list.")
+    existing = _resume_work(conn, row["job_id"]) + _other_drafts(conn, row)
+    earlier = [text for text in (row["draft_text"], row["draft_basis"]) if text]
     if (row["draft_text"] and not bank.has_unfilled_details(row["draft_text"]) and not again
-            and (not owner or owner.casefold() == (row["draft_owner"] or "").casefold())):
+            and (not owner or owner.casefold() == (row["draft_owner"] or "").casefold())
+            and not any(_repeats_draft(text, existing) for text in earlier)):
         return dict(row)
     job = repository.get_job(conn, row["job_id"])
     profile = repository.get_profile(conn)
+    other_reviews = [r.text for r in profile.experience_bank if r.id != row["record_id"]
+                     and r.status == "unverified" and bank.is_review_draft(r.text)]
+    existing += other_reviews
     candidates = _candidates(profile, job, row, owner)
     if not candidates:
         if owner:
@@ -804,7 +909,7 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
 
     direct = any(technical_requirements.supports(text, terms) for o in candidates for _, text in o["lines"])
     if not direct:
-        if related := _related_draft(conn, llm, row, job, profile, candidates, label, terms, rewrite=again):
+        if related := _related_draft(conn, llm, row, job, profile, candidates, label, terms, existing, rewrite=again):
             return related
 
     blocks = []
@@ -830,9 +935,10 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
             continue
         why = " ".join(str(answer.get("why") or "").split())[:300]
         related = answer.get("related") is True
+        evidence = records.get(drafted_owner, {})
+        ids = [str(rid) for rid in answer.get("based_on") or []]
+        basis = evidence.get(ids[0]) if ids else None
         if related:
-            evidence = records.get(drafted_owner, {})
-            ids = [str(rid) for rid in answer.get("based_on") or []]
             if not ids or any(rid not in evidence for rid in ids):
                 problems = ["Cite numbered evidence from the same employer or project."]
             else:
@@ -841,16 +947,21 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
             problems = _draft_problems(text, row["skill"], label)
         if not drafted_owner:
             problems.append("Choose the employer or project whose records support the bullet.")
+        if _repeats_draft(text, existing) or (basis and _repeats_draft(basis, existing)):
+            problems.append(_REPEATED_DRAFT)
         proposal = " ".join(str(answer.get("review_bullet") or "").split()) if related else bank.REVIEW_PREFIX + text
-        if related and (not proposal or _review_problems(proposal, row["skill"], text, profile, job)):
+        if related and (not proposal or _repeats_draft(proposal, existing)
+                        or _review_problems(proposal, row["skill"], text, profile, job)):
             proposal = bank.REVIEW_PREFIX + _illustrative_bullet(row["skill"])
         if not problems:
             if related:
                 why = f"Direct experience with {label} remains unverified. {why}".strip()
-            saved = _store_draft(conn, row, drafted_owner, text, why or None, related=related)
+            saved = _store_draft(conn, row, drafted_owner, text, why or None, related=related, basis=basis)
             return _stage_generated_review(conn, llm, saved, proposal, rewrite=again)
         note = f"\n\nYOUR LAST ANSWER: {text}\nFIX: {' '.join(problems)}"
     best = next((item for item in candidates if item["kind"] == "experience"), candidates[0])
     text = _illustrative_bullet(row["skill"])
+    if _repeats_draft(text, existing):
+        raise ConflictError(_NO_DISTINCT_DRAFT)
     saved = _store_draft(conn, row, best["name"], text, "Example for review. Confirm only if you did this work.")
     return _stage_generated_review(conn, llm, saved, bank.REVIEW_PREFIX + text, rewrite=again)

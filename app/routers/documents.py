@@ -113,6 +113,8 @@ def save_edit(document_id: Id, body: DocumentEdit, conn: Conn):
             resume = tailoring.TailoredResume.model_validate_json(content)
         except ValidationError as exc:
             raise ConflictError("A resume version must be valid tailored-resume JSON.") from exc
+        from app.resume_duplicates import ensure_distinct
+        ensure_distinct(resume)
         profile = repository.get_profile(conn)
         if profile.resume_settings.strict_layout:
             app = repository.get_application(conn, doc.application_id)
@@ -415,6 +417,9 @@ def edit_section(document_id: Id, body: SectionEdit, conn: Conn):
                   "facts_used": [r.id for r in evidence], "section": body.section}
         if doc.kind == "resume":
             resume = tailoring.TailoredResume.model_validate_json(content)
+            from app.resume_duplicates import ensure_distinct
+            if body.section in {"bullet", "summary"}:
+                ensure_distinct(resume)
             supported = resume.model_copy(deep=True)
             if body.section == "skills" and tailoring.drop_unsupported_skills(supported, profile):
                 raise ConflictError("Remove the unsupported skills listed in the edit check before saving.")

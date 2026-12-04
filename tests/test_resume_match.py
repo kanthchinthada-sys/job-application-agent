@@ -179,20 +179,23 @@ def test_named_platform_gaps_have_related_bullets_and_documented_generation_coun
     assert {requirements.key(r["skill"]) for r in gaps} == {"salesforce", "sap", "power bi"}
     bullet = "Validated source-to-target mapping and reconciled reporting data to check integration behavior."
     fake_llm.answer = {"text": bullet}
+    from app.resume_duplicates import same_accomplishment
+    from itertools import combinations
+
+    drafts = []
     for gap in gaps:
         path = f"/experience-gaps/{gap['id']}"
         draft = client.post(f"{path}/draft").raise_for_status().json()
-        assert draft["draft_is_related"] and draft["draft_owner"] == owner
-        assert draft["draft_text"] == bullet
-        assert "remains unverified" in draft["draft_note"]
-        assert client.post(f"{path}/draft").raise_for_status().json()["draft_text"] == bullet
-        assert client.post(f"{path}/confirm", json={"owner": owner, "text": draft["draft_text"],
-                                                    "confirmed": True}).status_code == 409
-    assert len(fake_llm.calls) == 3
-    fake_llm.answer = {"text": "Led SAP implementation and migrated reporting workflows across all enterprise systems."}
-    sap = next(gap for gap in gaps if gap["skill"] == "SAP")
-    rejected = client.post(f"/experience-gaps/{sap['id']}/draft?again=true").raise_for_status().json()
-    assert rejected["draft_text"] == profile_data["experience_bank"][1]["text"]
+        drafts.append(draft)
+        assert draft["draft_owner"] == owner
+        assert client.post(f"{path}/draft").raise_for_status().json()["draft_text"] == draft["draft_text"]
+
+    related = [draft for draft in drafts if draft["draft_is_related"]]
+    assert len(related) == 1 and related[0]["draft_text"] == bullet
+    assert "remains unverified" in related[0]["draft_note"]
+    assert all(draft["review_text"].startswith("If confirmed:") for draft in drafts)
+    assert not any(same_accomplishment(a["draft_text"], b["draft_text"]) for a, b in combinations(drafts, 2))
+    assert any("already on the résumé or another suggestion" in call["user"] for call in fake_llm.calls)
     assert not requirements.supports("Validated RAG-style retrieval of OpenSearch diagnostic logs.", ("rag",))
 
 

@@ -378,3 +378,44 @@ def test_several_confirmed_lines_are_added_together_and_the_resume_is_written_on
     bank = client.get("/profile").json()["experience_bank"]
     assert {r["text"] for r in bank if r["id"].startswith("GAP")} == set(lines.values())
     assert client.get("/experience-gaps", params={"job_id": job["id"]}).json() == []
+
+
+def test_a_bullet_suggestion_retries_work_already_in_the_resume(client, db_path, profile_data, make_job, fake_llm):
+    from app import database, repository, tailoring
+
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="Quality Engineer", description="Required skills:\n- Cypress",
+                   required_skills=["Cypress"], preferred_skills=[])
+    aid = client.post("/applications", json={"job_id": job["id"]}).raise_for_status().json()["id"]
+    initial = client.post(f"/applications/{aid}/drafts", json={"kind": "resume"}).raise_for_status().json()
+    resume = tailoring.TailoredResume.model_validate_json(initial["content"])
+    template = ("Checked browser checkout behavior with {tool}, verifying rejected payment details "
+                "and recording which errors reached the customer.")
+    original = template.format(tool="Selenium")
+    resume.experience[0].bullets.append(tailoring.Bullet(text=original, original=original, changed=False))
+    with database.connect(db_path) as conn:
+        repository.add_document(conn, aid, "resume", "", resume.model_dump_json(), "agent", None, {})
+    gap, = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()
+    owner = resume.experience[1].company
+    distinct = ("Built Cypress regression tests for bookmark settings, verifying that saved preferences "
+                "persisted after the user signed out and back in.")
+    fake_llm.queue = [{"owner": owner, "text": template.format(tool="Cypress")},
+                      {"owner": owner, "text": distinct}]
+    drafted = client.post(f"/experience-gaps/{gap['id']}/draft").raise_for_status().json()
+    assert drafted["draft_text"] == distinct
+    assert "already on the résumé" in fake_llm.calls[-1]["user"]
+
+
+def test_copying_a_bullet_to_another_employer_is_rejected_on_save(client, profile_data, make_job):
+    from app import tailoring
+
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job()
+    aid = client.post("/applications", json={"job_id": job["id"]}).raise_for_status().json()["id"]
+    doc = client.post(f"/applications/{aid}/drafts", json={"kind": "resume"}).raise_for_status().json()
+    resume = tailoring.TailoredResume.model_validate_json(doc["content"])
+    copied = resume.experience[0].bullets[0].text
+    result = client.post(f"/documents/{doc['id']}/section",
+                         json={"section": "bullet", "role_index": 1, "item_index": 0, "text": copied, "save": True})
+    assert result.status_code == 409 and "repeated résumé point" in result.json()["detail"]
+    assert len(client.get(f"/applications/{aid}/documents").raise_for_status().json()) == 1

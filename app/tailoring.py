@@ -1610,13 +1610,14 @@ def _usable_skills(job: JobOut) -> JobOut:
 def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut, scores=None, protect=None) -> dict:
     from app import core_skills, final_check, linefit
     from app.resume_render import project_points, render
-    from app.resume_duplicates import same_accomplishment
+    from app.resume_duplicates import printed_bullets, same_accomplishment
 
     scores = scores or {}
     floors = layout.strict_role_minimums(profile)
     own = {(r.company, r.start_date): r for r in profile.experience}
     records = sorted(bank.verified(profile), key=lambda r: -scores.get(r.id, 0))
-    printed = {final_check._norm(b.text) for role in resume.experience for b in role.bullets}
+    printed = list(printed_bullets(resume))
+    summary_sentences = re.split(r"(?<=[.!?])\s+", resume.summary.strip())
     originals = {final_check._norm(_first_sentence(b.original)) for role in resume.experience for b in role.bullets}
     used_ids = {rid for role in resume.experience for b in role.bullets for rid in [b.source_id, *(b.source_ids or [])] if rid}
     for role in resume.experience:
@@ -1628,15 +1629,15 @@ def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut,
         for original, record_id in candidates:
             text = _first_sentence(original)
             normalized = final_check._norm(text)
-            if (not normalized or normalized in printed or normalized in originals or record_id in used_ids
+            if (not normalized or normalized in originals or record_id in used_ids
                     or bank.is_placeholder(text) or final_check._PLACEHOLDER.search(text)
-                    or any(same_accomplishment(text, b.text) for b in role.bullets)):
+                    or any(same_accomplishment(text, other) for other in (*printed, *summary_sentences))):
                 continue
             text = text if text.endswith((".", "!", "?")) else text + "."
             if final_check._unfinished(text):
                 continue
             role.bullets.append(Bullet(text=text, original=original, changed=text != original, source_id=record_id))
-            printed.add(normalized)
+            printed.append(text)
             if record_id:
                 used_ids.add(record_id)
             if len(role.bullets) >= floors[key]:
@@ -1676,11 +1677,11 @@ def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut,
     used_sentences = re.split(r"(?<=[.!?])\s+", opening)
     reserve = re.split(r"(?<=[.!?])\s+", profile.summary or "")
     reserve += [_first_sentence(r.text) for r in records
-                if r.owner_kind == "experience" and not r.caveat and final_check._norm(_first_sentence(r.text)) not in printed]
+                if r.owner_kind == "experience" and not r.caveat]
     for sentence in reserve:
         key = final_check._norm(sentence)
         if (not key or bank.is_placeholder(sentence) or final_check._PLACEHOLDER.search(sentence)
-                or any(same_accomplishment(sentence, used) for used in used_sentences)):
+                or any(same_accomplishment(sentence, used) for used in (*used_sentences, *printed))):
             continue
         sentence = sentence if sentence.endswith((".", "!", "?")) else sentence + "."
         if final_check._unfinished(sentence):
@@ -1991,6 +1992,8 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
                         if r.id in confirmed_gap_ids and r.id not in printed_ids]
         if omitted_gaps:
             warnings.append(f"Saved to the Experience Bank but left out of this résumé: {', '.join(omitted_gaps)}.")
+    from app.resume_duplicates import ensure_distinct
+    ensure_distinct(resume)
     # Score the exact content of the final version.
     ats_after = resume_match.ats_report(resume_match.analyze(resume, saved_profile, saved_job))
     warnings += page_fit.pop("warnings", [])

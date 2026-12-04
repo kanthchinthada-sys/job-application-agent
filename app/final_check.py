@@ -48,6 +48,7 @@ def check_resume(resume, profile, job, priorities: list[dict] | None = None,
     """Check (and where safe, fix) a tailored resume in place. Returns {problems, fixed, first_third}."""
     from app import bank, core_skills
     from app.resume_duplicates import same_accomplishment
+    from app.resume_render import project_points
 
     problems: list[str] = []
     fixed: list[str] = []
@@ -63,44 +64,59 @@ def check_resume(resume, profile, job, priorities: list[dict] | None = None,
         problems.append("Roles are not in the order of your profile (reverse chronological).")
 
     # --- bullets: placeholders, merged, unfinished, duplicates ---------------------------------------------------
-    seen: dict[str, str] = {}
+    seen: list[tuple[str, str]] = []
+    sources: list[tuple[str, str]] = []
+
+    def repeated(text, owner):
+        match = next((where for prior, where in seen if same_accomplishment(text, prior)), None)
+        if match is not None:
+            fixed.append(f'Removed repeated work from {owner} (already shown in {match}): "{text[:70]}"')
+            return True
+        seen.append((text, owner))
+        return False
+
     for role in resume.experience:
         keep = []
         for b in role.bullets:
             text = b.text.strip()
-            if _PLACEHOLDER.search(text) or bank._PLACEHOLDER_TEXT.search(text):   # (a short bullet is not one)
-                fixed.append(f"Removed placeholder text from {role.company}: \"{text}\"")
+            if _PLACEHOLDER.search(text) or bank._PLACEHOLDER_TEXT.search(text):
+                fixed.append(f'Removed placeholder text from {role.company}: "{text[:70]}"')
                 continue
             if len(re.findall(r"[.!?](?:\s+[A-Z])", text)) >= 1:
                 first = re.split(r"(?<=[.!?])\s+(?=[A-Z])", text, maxsplit=1)[0]
-                fixed.append(f"Kept one sentence of a merged bullet at {role.company}: \"{text[:70]}...\"")
+                fixed.append(f'Kept one sentence of a merged bullet at {role.company}: "{text[:70]}..."')
                 b.text = text = first
             if _unfinished(text):
-                problems.append(f"Unfinished bullet at {role.company}: \"{text}\"")
-            key = _norm(text)
-            if key in seen:
-                fixed.append(f"Removed a bullet said twice ({role.company} and {seen[key]}): \"{text[:70]}\"")
+                problems.append(f'Unfinished bullet at {role.company}: "{text}"')
+            original = b.original.strip()
+            match = next((where for prior, where in sources if same_accomplishment(original, prior)), None)
+            if match is not None:
+                fixed.append(f'Removed repeated evidence from {role.company} (already shown in {match}): "{text[:70]}"')
                 continue
-            if any(same_accomplishment(text, other.text) for other in keep):
-                fixed.append(f"Removed repeated work from {role.company}: \"{text[:70]}\"")
-                continue
-            seen[key] = role.company
+            if repeated(text, role.company):
+                # If the model made distinct records sound alike, restore the distinct original.
+                if (not b.changed or _unfinished(original) or bank.has_unfilled_details(original)
+                        or re.search(r"[.!?]\s+[A-Z]", original) or repeated(original, role.company)):
+                    continue
+                b.text, b.changed = original, False
+                fixed.append(f'Restored the original wording at {role.company} to preserve distinct work.')
             keep.append(b)
+            if len(original.split()) >= 5:
+                sources.append((original, role.company))
         role.bullets = keep
 
     for project in resume.projects:
-        highlights = project.get("highlights") or []
-        keep_indices = []
-        for index, text in enumerate(highlights):
-            if any(same_accomplishment(text, highlights[i]) for i in keep_indices):
-                fixed.append(f"Removed repeated project work from {project['name']}: \"{text[:70]}\"")
-            else:
-                keep_indices.append(index)
+        highlights = project_points(project)
+        keep_indices = [i for i, text in enumerate(highlights) if not repeated(text, project["name"])]
         if len(keep_indices) < len(highlights):
             project["highlights"] = [highlights[i] for i in keep_indices]
+            if not keep_indices:
+                project["description"] = ""
             if "highlight_ids" in project:
                 ids = project["highlight_ids"]
                 project["highlight_ids"] = [ids[i] if i < len(ids) else None for i in keep_indices]
+
+    resume.achievements = [text for text in resume.achievements if not repeated(text, "Achievements")]
 
     # --- summary ----------------------------------------------------------------------------------------------
     sentences = [x for x in re.split(r"(?<=[.!?])\s+", resume.summary.strip()) if x]
@@ -109,8 +125,7 @@ def check_resume(resume, profile, job, priorities: list[dict] | None = None,
         if _PLACEHOLDER.search(x):
             fixed.append(f"Removed placeholder text from the summary: \"{x}\"")
             continue
-        if any(same_accomplishment(x, other) for other in unique):
-            fixed.append(f"Removed a repeated summary sentence: \"{x[:70]}\"")
+        if repeated(x, "Professional Summary"):
             continue
         if _unfinished(x) or len(x.split()) < 3:
             problems.append(f"Unfinished summary sentence: \"{x}\"")

@@ -161,7 +161,13 @@ export class GapReviewPanel {
       this.draftKey = account ? `job-agent.gap-edits.${account.username ?? 'local'}` : undefined;
       const edits = this.savedEdits();
       const kept = this.forms();
-      this.forms.set(Object.fromEntries(rows.map(r => [r.id, kept[r.id] ?? this.formFor(r, edits[r.id])])));
+      this.forms.set(Object.fromEntries(rows.map(r => {
+        const saved = kept[r.id] ?? edits[r.id];
+        const superseded = r.superseded_texts?.some(text =>
+          text.replace(/^\s*if confirmed:\s*/i, '').trim() === saved?.text.trim());
+        if (superseded) this.storeEdits(undefined, [r.id]);
+        return [r.id, superseded ? this.formFor(r) : kept[r.id] ?? this.formFor(r, edits[r.id])];
+      })));
       this.suggestions.set(rows);
       this.verified.set(verified);
       this.restoreVerified(verified);

@@ -511,8 +511,7 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
         kept_requests: list[str] = []
         for rid in sorted(requested, key=priority, reverse=True):
             r = by_id[rid]
-            overlap = next((other for other in kept_requests if by_id[other].owner == r.owner
-                            and same_accomplishment(r.text, by_id[other].text)), None)
+            overlap = next((other for other in kept_requests if same_accomplishment(r.text, by_id[other].text)), None)
             if overlap:
                 duplicates.append(f"{rid} (too close to {overlap})")
             else:
@@ -527,10 +526,12 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
         w = _words(r.text)
         for cid in chosen:
             c = by_id[cid]
+            if same_accomplishment(r.text, c.text):
+                return cid
             if c.owner != r.owner:
                 continue
             cw = _words(c.text)
-            if same_accomplishment(r.text, c.text) or (w and cw and len(w & cw) / len(w | cw) > 0.45):
+            if w and cw and len(w & cw) / len(w | cw) > 0.45:
                 return cid
         return None
 
@@ -636,10 +637,13 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
                         if not replace:
                             continue
                     if replace:
+                        owner = by_id[replace].owner
+                        if owner != current and per_owner[current] >= cap(r):
+                            continue
                         chosen.remove(replace)
-                    else:
-                        per_owner[current] += 1
+                        per_owner[owner] -= 1
                     chosen.append(r.id)
+                    per_owner[current] += 1
                 recent_ai_ids.append(r.id)
                 protected.add(r.id)
                 break

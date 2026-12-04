@@ -437,7 +437,7 @@ def test_confirmed_tool_swaps_use_one_slot_and_keep_the_postings_best_tool():
     employer = profile.experience[0].company
     template = "Built {tool} API tests for imaging services, checking authentication and tracing failures through pod logs."
     candidates = [
-        BankRecord(id="RE01", text=template.format(tool="C++"), owner=employer,
+        BankRecord(id="RE01", text=template.format(tool="C++"), owner=profile.experience[1].company,
                    owner_kind="experience", status="verified"),
         BankRecord(id="RE02", text=template.format(tool="Rust"), owner=employer,
                    owner_kind="experience", status="verified"),
@@ -453,5 +453,5 @@ def test_confirmed_tool_swaps_use_one_slot_and_keep_the_postings_best_tool():
     })
     result = selection.plan(profile, job, tuple(record.id for record in candidates))
     assert "RE02" in result.selected[employer] and "RE03" in result.selected[employer]
-    assert "RE01" not in result.selected[employer]
+    assert all("RE01" not in ids for ids in result.selected.values())
     assert "RE01 (too close to RE02)" in result.removed_as_duplicate
