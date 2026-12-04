@@ -371,6 +371,8 @@ export interface GmailCheck {
   checked: number;
   confirmed: number;
   ambiguous: number;
+  unmatched?: number;
+  skipped?: number;
   error: string | null;
 }
 

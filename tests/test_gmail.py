@@ -61,7 +61,9 @@ def test_gmail_connection_and_import(db_path, fake_llm, job_data, monkeypatch):
             assert "subject:" in options["params"]["q"]
             if options["params"].get("pageToken"):
                 return {"messages": [{"id": "not_a_receipt"}]}
-            return {"messages": [{"id": "confirm"}], "nextPageToken": "next"}
+            return {"messages": [{"id": "unavailable"}, {"id": "confirm"}], "nextPageToken": "next"}
+        if url.endswith("/unavailable"):
+            raise gmail.GmailMessageUnavailable("The message was removed.")
         if url.endswith("/confirm"):
             return message()
         if url.endswith("/not_a_receipt"):
@@ -91,7 +93,7 @@ def test_gmail_connection_and_import(db_path, fake_llm, job_data, monkeypatch):
             assert workspace.stat().st_mode & 0o777 == 0o600
         assert client.get(GMAIL_PATH).json()["email"] == "fictional@example.com"
         check = client.post(GMAIL_PATH + "/check").json()
-        assert (check["confirmed"], check["checked"], check["error"]) == (1, 2, None)
+        assert (check["confirmed"], check["checked"], check["skipped"], check["error"]) == (1, 2, 1, None)
         state = client.get(f"/applications/{application['id']}").json()
         assert state["status"] == "submitted_confirmed"
         assert state["submission_confirmation"].endswith("Thank you for applying to Example Technologies")
@@ -259,3 +261,51 @@ def test_tracking_invite_and_generic_application_subject_need_positive_body_evid
     for subject in ("Let's Take the Next Step Together", "Your application for a position at Example Technologies"):
         assert gmail.Confirmation.from_message("invite", message(
             subject=subject, body="Please create a candidate profile to learn more about the role.")) is None
+
+
+def test_authenticated_role_receipt_can_match_job_saved_after_applying(client, db_path, make_job):
+    job = make_job(title=ROLE, company=COMPANY)
+    app = client.post("/applications", json={"job_id": job["id"]}).raise_for_status().json()
+    subject = "Your application to Example Technologies"
+    email = message(subject=subject, body=f"We received your job application for the {ROLE} role.",
+                    minutes=-10)
+    assert gmail.Confirmation.from_message("untrusted", email) is None
+    email["payload"]["headers"].append(
+        {"name": "Authentication-Results", "value": "mx.google.com; dmarc=pass header.from=ashbyhq.com"}
+    )
+    receipt = gmail.Confirmation.from_message("exact", email)
+    assert receipt is not None
+    with database.connect(db_path) as conn:
+        assert receipt.record(conn, "test@example.com") == "confirmed"
+    assert client.get(f"/applications/{app['id']}").json()["status"] == "submitted_confirmed"
+
+
+def test_company_only_receipt_ignores_an_older_application_at_same_employer(client, db_path, make_job):
+    previous = make_job(title="Previous Engineering Role", company=COMPANY)
+    previous_app = client.post("/applications", json={"job_id": previous["id"]}).raise_for_status().json()
+    recent = make_job(title=ROLE, company=COMPANY)
+    recent_app = client.post("/applications", json={"job_id": recent["id"]}).raise_for_status().json()
+    email = message(body="Thank you for applying to Example Technologies!")
+    email["payload"]["headers"].append(
+        {"name": "Authentication-Results", "value": "mx.google.com; dmarc=pass header.from=ashbyhq.com"}
+    )
+    receipt = gmail.Confirmation.from_message("company-only", email)
+    with database.connect(db_path) as conn:
+        conn.execute("UPDATE applications SET created_at=? WHERE id=?",
+                     ((datetime.now(timezone.utc) - timedelta(days=3)).isoformat(), previous_app["id"]))
+        conn.commit()
+        assert receipt.record(conn, "test@example.com") == "confirmed"
+    assert client.get(f"/applications/{recent_app['id']}").json()["status"] == "submitted_confirmed"
+    assert client.get(f"/applications/{previous_app['id']}").json()["status"] == "preparing"
+
+
+def test_requisition_id_in_receipt_does_not_hide_job_title(client, db_path, make_job):
+    job = make_job(title=ROLE, company=COMPANY)
+    app = client.post("/applications", json={"job_id": job["id"]}).raise_for_status().json()
+    receipt = gmail.Confirmation.from_message("requisition", message(
+        subject="Thank You for Your Application", sender="Recruiting <noreply@talent.icims.com>",
+        body=f"Thank you for your recent application to the {ROLE} (2026-2231) position at {COMPANY}.",
+    ))
+    with database.connect(db_path) as conn:
+        assert receipt.record(conn, "test@example.com") == "confirmed"
+    assert client.get(f"/applications/{app['id']}").json()["status"] == "submitted_confirmed"

@@ -29,6 +29,8 @@ SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
 POLL_SECONDS = 300
+HISTORY_DAYS = 90
+RECEIPT_BEFORE_SAVE = timedelta(hours=48)
 CONFIRMED = ApplicationStatus.submitted_confirmed
 LINKEDIN_SENT = "your application was sent to"
 WORKDAY_CREATED = "job application has been created"
@@ -41,10 +43,19 @@ SUBJECTS = (
     "application successfully received", "application submitted", "application successfully submitted",
     "application confirmation", "application acknowledgement", "application acknowledgment",
     "application has been received", "application has been submitted", "application was received",
+    "application has been successfully submitted", "application has been successfully received",
+    "received your job application", "application is confirmed",
     LINKEDIN_SENT, WORKDAY_CREATED, APPLICATION_AT, TRACKING_READY,
     "thank you for your interest",
 )
-QUERY = "newer_than:30d {" + " ".join(f'subject:"{term}"' for term in SUBJECTS) + "}"
+_GENERIC_SUBJECTS = ("your application to", "your application with", "application for", "job application")
+_SUBJECT_QUERY = "{" + " ".join(f'subject:"{term}"' for term in (*SUBJECTS, *_GENERIC_SUBJECTS)) + "}"
+QUERY = f"newer_than:30d {_SUBJECT_QUERY}"
+_RECEIPT_BODY = re.compile(
+    r"\b(?:we (?:have )?(?:successfully )?received your (?:job )?application|"
+    r"your (?:job )?application (?:has been |was |is )(?:successfully )?(?:submitted|received)|"
+    r"(?:thank you|thanks) for (?:submitting your application|applying (?:for|to|at)))\b"
+)
 UNRELATED = re.compile(
     r"^(?:re|fw|fwd)\s*:|\b(?:interview invitation|application update|not selected|"
     r"complete your application|application incomplete|application withdrawn|"
@@ -55,6 +66,7 @@ NOT_A_RECEIPT = re.compile(
     r"we (?:have )?(?:decided|chosen) not to (?:move|proceed)|"
     r"we (?:have )?(?:decided|chosen) to (?:move|proceed) (?:forward )?with other|"
     r"you (?:were|have) not (?:been )?selected|unsuccessful application|"
+    r"we (?:have )?decided to pursue other candidates|we regret to inform you|"
     r"(?:your )?application (?:is incomplete|has been withdrawn)|"
     r"please (?:complete|finish|submit) your application|invite you to (?:an |a )?interview)\b"
 )
@@ -82,10 +94,19 @@ _LOCATION_SUFFIX = re.compile(
     rf"\(\s*(?:(?:ET|PT|MT|CT|EST|EDT|PST|PDT|UTC|GMT)\s*[-–—]\s*)?"
     rf"{_LOCATION}(?:\s*[/,–—-]\s*{_LOCATION})*\s*\)", re.IGNORECASE,
 )
+_REQUISITION_SUFFIX = re.compile(
+    r"\(\s*(?:\d{4}\s*-\s*\d{2,}|(?:req(?:uisition)?|job id|jr|r)[\s:#-]*\d{4,})\s*\)",
+    re.IGNORECASE,
+)
+
 
 
 class GmailError(Exception):
     pass
+
+
+class GmailMessageUnavailable(GmailError):
+    """An individual search result could not be fetched."""
 
 
 @dataclass(frozen=True)
@@ -111,6 +132,8 @@ def _request(client, method, url, **options) -> dict:
         if url == TOKEN_URL and response.status_code == 400:
             if response.json().get("error") == "invalid_grant":
                 raise GmailError("Google authorization expired or was revoked. Reconnect Gmail.")
+        if url.startswith(f"{GMAIL}/messages/") and response.status_code in {403, 404, 410}:
+            raise GmailMessageUnavailable("Gmail could not open a message returned by search.")
         response.raise_for_status()
         data = response.json()
         if isinstance(data, dict):
@@ -163,7 +186,7 @@ def _linkedin_job_id(url: str | None) -> str | None:
 
 
 def _role_text(value: str) -> str:
-    return _normalized(_LOCATION_SUFFIX.sub(" ", value))
+    return _normalized(_REQUISITION_SUFFIX.sub(" ", _LOCATION_SUFFIX.sub(" ", value)))
 
 
 def _authenticated_sender(headers: list[dict], domain: str) -> bool:
@@ -229,7 +252,10 @@ class Confirmation:
         headers = {item["name"].lower(): item["value"] for item in message_headers}
         subject = " ".join(headers.get("subject", "").split())[:500]
         subject_text = _normalized(subject)
-        if UNRELATED.search(subject) or not any(_contains(subject_text, phrase) for phrase in SUBJECTS):
+        known_subject = any(_contains(subject_text, phrase) for phrase in SUBJECTS)
+        if UNRELATED.search(subject) or not (
+            known_subject or any(_contains(subject_text, phrase) for phrase in _GENERIC_SUBJECTS)
+        ):
             return None
         sender, address = parseaddr(headers.get("from", ""))
         _, separator, domain = address.lower().rpartition("@")
@@ -263,6 +289,8 @@ class Confirmation:
         if NOT_A_RECEIPT.search(body_text):
             return None
         authenticated = _authenticated_sender(message_headers, domain)
+        if not known_subject and not (authenticated and _RECEIPT_BODY.search(body_text)):
+            return None
         if _contains(subject_text, APPLICATION_AT) and not _contains(body_text, "received your application"):
             return None
         if _contains(subject_text, TRACKING_READY) and not (
@@ -309,7 +337,8 @@ class Confirmation:
             )
             for row in rows:
                 created = datetime.fromisoformat(row["created_at"])
-                if created.astimezone(timezone.utc) > self.received:
+                pre_save = created.astimezone(timezone.utc) - self.received
+                if pre_save > timedelta() and (not self.authenticated or pre_save > RECEIPT_BEFORE_SAVE):
                     continue
                 company = _company_key(row["company"])
                 if len(company) < 2 or company in {"unknown", "confidential", "employer"}:
@@ -329,8 +358,10 @@ class Confirmation:
                 )
                 if not (explicit_company if is_ats else domain_company):
                     continue
-                if employer_only == company or (portal_ready and explicit_company and domain_company):
-                    employer_matches.append((row, created))
+                if timedelta(hours=-24) <= pre_save <= timedelta() and (
+                    employer_only == company or portal_ready and explicit_company and domain_company
+                ):
+                    employer_matches.append(row)
                 title = _role_text(row["title"])
                 if title and any(
                     line in {title, f"position {title}", f"job title {title}", f"job {title}", f"role {title}"}
@@ -347,10 +378,8 @@ class Confirmation:
             if not matches and employer_matches:
                 if len(employer_matches) != 1:
                     return "ambiguous"
-                candidate, created = employer_matches[0]
-                if self.received - created.astimezone(timezone.utc) <= timedelta(hours=24):
-                    matches = [candidate]
-                    note = "Matched the employer's Gmail confirmation to your only recent saved application with them"
+                matches = employer_matches
+                note = "Matched the employer's Gmail confirmation to your only recent saved application with them"
             if len(matches) != 1:
                 return "ambiguous" if matches else "unmatched"
             match = matches[0]
@@ -485,7 +514,7 @@ class GmailSync:
             self._connection_file(path).unlink(missing_ok=True)
             self._results.pop(path, None)
 
-    def check(self, path: Path) -> dict:
+    def check(self, path: Path, *, backfill: bool = True) -> dict:
         path = path.resolve()
         lock = self._lock(path)
         if not lock.acquire(blocking=False):
@@ -494,10 +523,15 @@ class GmailSync:
             connection = self._connection(path)
             if not connection:
                 raise GmailError("Connect Gmail first.")
-            result = {"at": datetime.now(timezone.utc).isoformat(), "checked": 0,
-                      "confirmed": 0, "ambiguous": 0, "error": None}
+            now = datetime.now(timezone.utc)
+            previous = self._results.get(path)
+            since = now - timedelta(days=HISTORY_DAYS)
+            if not backfill and previous and not previous["error"] and not previous.get("skipped"):
+                since = datetime.fromisoformat(previous["at"]) - RECEIPT_BEFORE_SAVE
+            result = {"at": now.isoformat(), "checked": 0, "confirmed": 0, "ambiguous": 0,
+                      "unmatched": 0, "skipped": 0, "error": None}
             try:
-                self._check_mail(path, connection, result)
+                self._check_mail(path, connection, result, since)
             except GmailError as exc:
                 result["error"] = str(exc)
             except (OSError, sqlite3.Error):
@@ -508,13 +542,15 @@ class GmailSync:
         finally:
             lock.release()
 
-    def _check_mail(self, path: Path, connection: dict, result: dict) -> None:
+    def _check_mail(self, path: Path, connection: dict, result: dict, since: datetime) -> None:
         with closing(database.connect(path)) as db, httpx.Client(timeout=12, trust_env=False) as client:
-            if not db.execute(
-                "SELECT 1 FROM applications WHERE status IN "
-                "('preparing', 'ready_for_review', 'submission_attempted', 'submission_uncertain') LIMIT 1"
-            ).fetchone():
+            oldest = db.execute(
+                "SELECT MIN(created_at) FROM applications WHERE status IN "
+                "('preparing', 'ready_for_review', 'submission_attempted', 'submission_uncertain')"
+            ).fetchone()[0]
+            if oldest is None:
                 return
+            since = max(since, datetime.fromisoformat(oldest).astimezone(timezone.utc) - RECEIPT_BEFORE_SAVE)
             token = _request(client, "POST", TOKEN_URL, data={
                 **self._client().credentials(), "refresh_token": connection["refresh_token"],
                 "grant_type": "refresh_token",
@@ -522,8 +558,9 @@ class GmailSync:
             if not token.get("access_token"):
                 raise GmailError("Google did not issue a Gmail access token. Reconnect Gmail.")
             headers = {"Authorization": f"Bearer {token['access_token']}"}
-            params = {"q": QUERY, "maxResults": 25}
-            for _ in range(4):
+            params = {"q": f"after:{int(since.timestamp())} {_SUBJECT_QUERY}", "maxResults": 100}
+            seen_pages = set()
+            while True:
                 page = _request(client, "GET", f"{GMAIL}/messages", params=params, headers=headers)
                 for summary in page.get("messages", []):
                     message_id = summary.get("id", "")
@@ -534,17 +571,27 @@ class GmailSync:
                         (connection["email"], message_id),
                     ).fetchone():
                         continue
-                    message = _request(client, "GET", f"{GMAIL}/messages/{message_id}", headers=headers,
-                                       params={"format": "full"})
+                    try:
+                        message = _request(client, "GET", f"{GMAIL}/messages/{message_id}", headers=headers,
+                                           params={"format": "full"})
+                    except GmailMessageUnavailable:
+                        result["skipped"] += 1
+                        continue
                     result["checked"] += 1
                     confirmation = Confirmation.from_message(message_id, message)
                     if confirmation:
                         outcome = confirmation.record(db, connection["email"])
-                        if outcome in {"confirmed", "ambiguous"}:
+                        if outcome in {"confirmed", "ambiguous", "unmatched"}:
                             result[outcome] += 1
-                if not page.get("nextPageToken"):
+                token = page.get("nextPageToken")
+                if not token:
                     break
-                params["pageToken"] = page["nextPageToken"]
+                if token in seen_pages:
+                    raise GmailError("Gmail returned an incomplete search. Try Check Gmail now again.")
+                seen_pages.add(token)
+                params["pageToken"] = token
+            if result["skipped"] and not result["checked"]:
+                raise GmailError("Gmail could not open any unprocessed search results. Try again or reconnect.")
 
     async def run(self) -> None:
         while True:
@@ -553,7 +600,7 @@ class GmailSync:
                 if not self._connection_file(path).is_file():
                     continue
                 try:
-                    await asyncio.to_thread(self.check, path)
+                    await asyncio.to_thread(self.check, path, backfill=False)
                 except GmailError:
                     continue  # manual check already running, or disconnected
                 except Exception:

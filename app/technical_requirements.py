@@ -7,7 +7,11 @@ from functools import lru_cache
 from app import ats, bank, evidence, posting, vocabulary
 
 _SAME_SKILL = {"user acceptance testing": "uat", "uat testing": "uat", "on call": "on-call",
-               "continuous integration/continuous delivery": "ci/cd"}
+               "continuous integration/continuous delivery": "ci/cd",
+               "test framework": "automation frameworks", "test frameworks": "automation frameworks",
+               "automation framework": "automation frameworks", "automated test framework": "automation frameworks",
+               "automated test frameworks": "automation frameworks", "test automation framework": "automation frameworks",
+               "test automation frameworks": "automation frameworks"}
 _AMBIGUOUS_ALIASES = {"node", "rest"}
 _BOILERPLATE = re.compile(r"^(?:about (?!you\b|the role\b|this role\b)|perks (?:and|&) benefits|"
                           r"(?:our|company) benefits|what we offer|why join|equal opportunity|apply for this job)\b", re.I)
@@ -27,6 +31,18 @@ _OPTIONAL = re.compile(r"(?:\bis (?:a plus|preferred|optional|an advantage)\b|\(
 _EXAMPLES = re.compile(r"\b(?:such as|including|tools like|one (?:or more )?of|e\.g\.)\s*[:,]?\s*", re.I)
 _PROVIDER_TOOLS = frozenset(vocabulary.TOOLS)
 _PRACTICE_WORDING = {
+    "performance testing": re.compile(
+        r"\b(?:load|stress|spike|soak|endurance|scalability) test(?:ed|s|ing)?\b|"
+        r"\b(?:k6|jmeter|gatling|locust)\b[^.;]{0,110}\b(?:workloads?|traffic|latency|throughput|load|thresholds?)\b|"
+        r"\b(?:benchmarked|load-tested|stress-tested|measured under load)\b[^.;]{0,100}"
+        r"\b(?:latency|throughput|response times?|traffic|scalability)\b", re.I),
+    "automation frameworks": re.compile(
+        r"\b(?:test(?:ing)?|(?:test )?automation|automated test) frameworks?\b|"
+        r"\b(?:frameworks?|reusable (?:[\w#+/-]+ ){0,4}automation)\b[^.;]{0,120}"
+        r"\b(?:page objects?|reusable steps?|step definitions?|cucumber|rest assured|junit|testng)\b|"
+        r"\b(?:develop\w*|built|build\w*|design\w*|maintain\w*|extend\w*)\b[^.;]{0,90}"
+        r"\b(?:reusable|shared)\b[^.;]{0,50}\b(?:automated test(?:ing)? components|test utilities|"
+        r"automation components|page object components|test harness(?:es)?)\b", re.I),
     "model training": re.compile(r"\btrain(?:ed|ing|s)?\b.{0,40}\b(?:ml|machine learning) models?\b", re.I),
     "data pipelines": re.compile(r"\bpipelines?\b.{0,45}\bdatasets?\b", re.I),
     "system design": re.compile(r"\bdesign(?:ed|ing|s)?\b[^.;]{0,45}\b(?:application|system|service) architecture\b", re.I),
@@ -125,7 +141,10 @@ def mentions(text: str, terms: tuple[str, ...]) -> bool:
         if term in names:
             return True
         if vocabulary.canonical(term) in vocabulary.CASE_SENSITIVE:
-            if term == "c" and text.strip() == "C" or term == "go" and re.search(r"\b(?:in|using|with) Go\b", text):
+            if term in {"c", "go", "r"} and (
+                text.strip() == vocabulary.canonical(term)
+                or re.search(rf"\b(?:in|using|with) {vocabulary.canonical(term)}(?![\w+#])", text)
+            ):
                 return True
         elif any(ats.keyword_in(text, alias) for alias in _forms(term)):
             return True

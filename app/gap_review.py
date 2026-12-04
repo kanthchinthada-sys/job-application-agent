@@ -56,7 +56,7 @@ _DRAFTS = {
 # Which jobs have had their gaps worked out, and by which version of the review. A job saved before gap review
 # existed (or reviewed by an older version) is reviewed again the first time it is opened (ensure); it takes under
 # a second. Raise REVIEW_VERSION when the rules or the prompts change.
-REVIEW_VERSION = 11
+REVIEW_VERSION = 12
 _RUNS = """CREATE TABLE IF NOT EXISTS gap_review_runs (
     job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, synced_at TEXT NOT NULL,
     version INTEGER NOT NULL DEFAULT 1, source_key TEXT NOT NULL DEFAULT '')"""
@@ -414,10 +414,13 @@ Rules:
   Look for experience that serves the same purpose as the requested tool, such as validating model predictions
   or comparing evaluation results when the request names a machine-learning library.
 - For a related result, review_bullet is a separate conditional example beginning 'If confirmed:' with the requested
-  skill. When the skill could fit the documented activity, write a finished bullet the candidate can accept as-is
-  if true. Keep the same employer and workflow. Add no unsupported named services, metrics or results. For a direct
-  result or no evidence, leave review_bullet empty. Never output placeholders, questions, or instructions to edit.
-- If there is no useful evidence, return empty owner and text, an empty based_on list, and a short why.
+  skill. When the skill could fit the documented activity, write a finished example for the candidate to confirm.
+  Keep the same employer and workflow. Add no unsupported named services, metrics or results.
+- If no record supports either direct or related work, pick the listed employer or project whose role best fits.
+  Set related=false and based_on=[]. Write a complete hypothetical bullet in text showing how the requested
+  skill could be used in that type of role. It will be labelled unverified for private review. Name no invented
+  system, customer, result or accomplishment beyond the hypothetical task itself. Never leave text or owner empty.
+- Never output placeholders, questions, or instructions to edit.
 - owner must be exactly one of the listed names; based_on lists the record IDs the bullet builds on.
 - why: one short sentence saying why this employer or project fits.
 
@@ -575,6 +578,32 @@ def _review_problems(text, skill, source, profile, job):
     return list(dict.fromkeys(problems))
 
 
+
+def _illustrative_bullet(skill: str) -> str:
+    """A complete example for private review when the model cannot supply a usable draft."""
+    if _key(skill) in {"pytorch", "scikit-learn", "tensorflow", "mlflow"}:
+        return (f"Evaluated model predictions with {skill}, comparing outputs against expected labels "
+                "and documenting failure patterns for the next validation pass.")
+    category = core_skills.category_of(skill)
+    if category == "Test automation":
+        return (f"Expanded regression coverage with {skill}, checking expected and failure behavior "
+                "and recording discrepancies for investigation before release.")
+    if category == "API testing":
+        return (f"Validated API behavior with {skill}, checking request and response contracts "
+                "and documenting failures for investigation before release.")
+    if category == "Data validation" or _key(skill) in {"sap", "salesforce", "power bi"}:
+        return (f"Validated data flows with {skill}, reconciling source and output records "
+                "and documenting discrepancies for follow-up.")
+    if category in {"Kubernetes and deployment", "CI/CD", "Cloud and messaging"}:
+        return (f"Validated a release workflow with {skill}, checking readiness and failure behavior "
+                "and recording issues for follow-up before rollout.")
+    if _key(skill) in {"datadog", "observability", "alerting", "monitoring"}:
+        return (f"Verified operational signals with {skill}, checking whether failure scenarios "
+                "produced the expected metrics and alerts for investigation.")
+    return (f"Completed a technical validation exercise with {skill}, checking expected behavior against "
+            "requirements and documenting issues that needed follow-up.")
+
+
 def stage_review(conn, suggestion_id, llm, proposal=None, *, rewrite=False):
     """Save a separate unverified bank draft. Confirmation still goes through the job's evidence form."""
     from app import metrics, repository
@@ -609,7 +638,10 @@ def stage_review(conn, suggestion_id, llm, proposal=None, *, rewrite=False):
                 break
             feedback = "\nRevise the proposal: " + " ".join(problems)
     text = " ".join(str(proposal or "").split())
-    if len(text) > 600 or _review_problems(text, skill, source, profile, job):
+    illustrative = bank.REVIEW_PREFIX + _illustrative_bullet(skill)
+    # A generated example is a separate hypothetical, so it need not match the neighboring verified bullet.
+    basis = _illustrative_bullet(skill) if text == illustrative else source
+    if len(text) > 600 or _review_problems(text, skill, basis, profile, job):
         raise LLMOutputError("The AI did not return a usable conditional review bullet.")
 
     conn.execute("BEGIN IMMEDIATE")
@@ -726,8 +758,6 @@ def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, re
         try:
             result = metrics.call(llm, "related technical experience bullet", system, prompt + retry, schema)
         except (LLMOutputError, LLMUnavailableError):
-            if rewrite:
-                raise
             break
         proposed = " ".join(str(result.get("text") or "").split())
         problems = _related_problems(proposed, support, profile, job, terms)
@@ -745,6 +775,8 @@ def _related_draft(conn, llm, row, job, profile, candidates, label, terms, *, re
     note = f"{'AI-written bullet' if text != original else 'Saved bullet'} for related work. " \
            f"Direct experience with {label} remains unverified."
     saved = _store_draft(conn, row, owner, text, note, related=True)
+    if not proposal:
+        proposal = bank.REVIEW_PREFIX + _illustrative_bullet(row["skill"])
     return _stage_generated_review(conn, llm, saved, proposal, rewrite=rewrite)
 
 
@@ -752,7 +784,7 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
     """The AI's line for this gap (written once and kept; again=True writes a new one)."""
     from app import metrics, repository
     from app.errors import ConflictError, NotFoundError
-    from app.llm import LLMOutputError
+    from app.llm import LLMOutputError, LLMUnavailableError
     _columns(conn)
     row = conn.execute("SELECT * FROM gap_suggestions WHERE id=? AND state='pending'", (suggestion_id,)).fetchone()
     if not row:
@@ -786,12 +818,16 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
     records = {o["name"]: {rid: text for rid, text in o["lines"] if rid} for o in candidates}
     note = ""
     for _ in range(2):
-        answer = metrics.call(llm, "technical gap draft", _DRAFT_SYSTEM, prompt + note, _DRAFT_SCHEMA)
+        try:
+            answer = metrics.call(llm, "technical gap draft", _DRAFT_SYSTEM, prompt + note, _DRAFT_SCHEMA)
+        except (LLMOutputError, LLMUnavailableError):
+            break
         text = " ".join(str(answer.get("text") or "").split()).strip()
         drafted_owner = names.get(str(answer.get("owner") or "").casefold().strip())
         if not text and not drafted_owner:
-            raise ConflictError(f"No saved work supports a suggestion for {label}. "
-                                "Choose another employer or project, or add a relevant example to your profile.")
+            note = ("\n\nFIX: Return a complete hypothetical bullet for private review, with the exact skill "
+                    "and the best fitting employer or project from the list.")
+            continue
         why = " ".join(str(answer.get("why") or "").split())[:300]
         related = answer.get("related") is True
         if related:
@@ -806,12 +842,15 @@ def draft(conn: sqlite3.Connection, llm, suggestion_id: int, again: bool = False
         if not drafted_owner:
             problems.append("Choose the employer or project whose records support the bullet.")
         proposal = " ".join(str(answer.get("review_bullet") or "").split()) if related else bank.REVIEW_PREFIX + text
-        if related and proposal and not problems:
-            problems.extend(_review_problems(proposal, row["skill"], text, profile, job))
+        if related and (not proposal or _review_problems(proposal, row["skill"], text, profile, job)):
+            proposal = bank.REVIEW_PREFIX + _illustrative_bullet(row["skill"])
         if not problems:
             if related:
                 why = f"Direct experience with {label} remains unverified. {why}".strip()
             saved = _store_draft(conn, row, drafted_owner, text, why or None, related=related)
             return _stage_generated_review(conn, llm, saved, proposal, rewrite=again)
         note = f"\n\nYOUR LAST ANSWER: {text}\nFIX: {' '.join(problems)}"
-    raise LLMOutputError(f"The AI could not write a complete bullet for {label}. Try Suggest a bullet again.")
+    best = next((item for item in candidates if item["kind"] == "experience"), candidates[0])
+    text = _illustrative_bullet(row["skill"])
+    saved = _store_draft(conn, row, best["name"], text, "Example for review. Confirm only if you did this work.")
+    return _stage_generated_review(conn, llm, saved, bank.REVIEW_PREFIX + text, rewrite=again)

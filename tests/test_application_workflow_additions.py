@@ -303,18 +303,52 @@ def test_ml_gap_can_offer_and_use_a_related_bullet_without_claiming_the_tool(cli
     assert len(client.get(f"/applications/{saved['application_id']}/documents").json()) == len(docs)
 
 
-def test_a_gap_draft_that_keeps_failing_is_not_saved(client, profile_data, make_job, fake_llm):
+@pytest.mark.parametrize("blank", [False, True])
+def test_an_unusable_ai_gap_draft_gets_a_finished_unverified_example(client, profile_data, make_job, fake_llm, blank):
+    from app import bank
+
     client.put("/profile", json=profile_data).raise_for_status()
     job = make_job(title="SDET", description="- Cypress", required_skills=["Cypress"], preferred_skills=[])
-    gap = client.get("/experience-gaps", params={"job_id": job["id"]}).json()[0]
+    gap, = client.get("/experience-gaps", params={"job_id": job["id"]}).json()
     owner = profile_data["experience"][0]["company"]
-    fake_llm.answer = {"owner": owner, "text": "Tested Cypress on {workflow} to verify [result] and detect regressions before releases.",
-                       "based_on": [], "why": ""}
-    rejected = client.post(f"/experience-gaps/{gap['id']}/draft", params={"again": "true", "owner": owner})
-    assert rejected.status_code == 502
-    assert "complete bullet" in rejected.json()["detail"]
-    assert "no placeholders" in fake_llm.calls[-1]["user"]
-    assert client.get("/experience-gaps", params={"job_id": job["id"]}).json()[0]["draft_text"] is None
+    fake_llm.answer = {} if blank else {
+        "owner": owner, "text": "Tested Cypress on {workflow} to verify [result] and detect regressions before releases.",
+        "based_on": [], "why": "",
+    }
+    url = f"/experience-gaps/{gap['id']}"
+    draft = client.post(f"{url}/draft", params={"again": True, "owner": owner}).raise_for_status().json()
+    assert len(fake_llm.calls) == 2 and "FIX:" in fake_llm.calls[-1]["user"]
+    assert draft["draft_owner"] == owner and "Cypress" in draft["draft_text"]
+    assert not bank.has_unfilled_details(draft["draft_text"])
+    record = client.post(f"{url}/bank-review").raise_for_status().json()
+    assert record["status"] == "unverified" and record["text"] == bank.REVIEW_PREFIX + draft["draft_text"]
+    report = client.get(f"/jobs/{job['id']}/requirements").raise_for_status().json()
+    assert report["rows"][0]["strength"] != "direct"
+
+
+def test_testing_practices_are_matched_to_verified_work_and_clear_stale_gaps(client, profile_data, make_job):
+    from app import technical_requirements
+
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="SDET", description="Required skills:\n- Performance testing\n- Automation frameworks",
+                   required_skills=["performance testing", "automation frameworks"], preferred_skills=[])
+    path = f"/jobs/{job['id']}/requirements"
+    assert {r["strength"] for r in client.get(path).json()["rows"]} == {"gap"}
+    owner = profile_data["experience"][0]["company"]
+    profile_data["experience_bank"] = [
+        {"id": "EX01", "text": "Designed k6 workloads for sustained API traffic, measuring latency and throughput.",
+         "status": "verified", "owner": owner, "owner_kind": "experience"},
+        {"id": "EX02", "text": "Developed reusable Java automation with Cucumber and JUnit for API regressions.",
+         "status": "verified", "owner": owner, "owner_kind": "experience"},
+    ]
+    client.put("/profile", json=profile_data).raise_for_status()
+    rows = client.get(path).raise_for_status().json()["rows"]
+    assert len(rows) == 2
+    assert {r["records"][0]["id"] for r in rows if r["strength"] == "direct"} == {"EX01", "EX02"}
+    assert client.get("/experience-gaps", params={"job_id": job["id"]}).json() == []
+    assert not technical_requirements.supports("Watched API latency in production.", ("performance testing",))
+    assert not technical_requirements.supports("Ran tests with Selenium.", ("automation frameworks",))
+    assert not technical_requirements.supports("Worked without running load tests.", ("performance testing",))
 
 
 def test_several_confirmed_lines_are_added_together_and_the_resume_is_written_once(client, profile_data, make_job,

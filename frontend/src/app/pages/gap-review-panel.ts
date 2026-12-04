@@ -52,14 +52,15 @@ interface GapForm extends GapEdit { drafting: boolean; failed: string; validatio
                 @if (r.review_text) {
                   <p><b>Proposed bullet for review</b></p>
                   <p data-testid="proposed-gap-draft">{{ r.review_text }}</p>
-                } @else {
-                  <p class="small muted">{{ r.draft_note }}</p>
+                  <p class="hint">Confirm this example only if it describes work you did.</p>
                 }
+                @if (r.draft_note) { <p class="small muted">{{ r.draft_note }}</p> }
                 <div class="actions">
                   @if (r.review_text && !f.showDirect) {
                     <button type="button" class="primary" [disabled]="saving() || f.drafting"
                             (click)="acceptDraft(r, r.draft_owner, proposalText(r))">Accept bullet and update résumé</button>
-                  } @else if (!r.review_text && r.draft_text) {
+                  }
+                  @if (r.draft_text) {
                     <button type="button" class="primary" [disabled]="saving() || f.drafting"
                             (click)="acceptDraft(r, r.draft_owner, r.draft_text, true)">Use related bullet and update résumé</button>
                   }

@@ -26,7 +26,10 @@ import { Msg, MsgBox } from '../ui';
           <p class="small">Connected as <strong>{{ gmail.email }}</strong></p>
           @if (gmail.last_check; as check) {
             <p class="hint">Last checked {{ check.at | date:'short' }}. {{ check.confirmed }} confirmed,
-              {{ check.ambiguous }} ambiguous.</p>
+              {{ check.ambiguous }} ambiguous.
+              @if (check.unmatched) { {{ check.unmatched }} receipts without a matching application. }
+              @if (check.skipped) { {{ check.skipped }} messages could not be opened. }
+            </p>
             @if (check.error) { <p class="warn-text">{{ check.error }}</p> }
           }
           <div class="row">
