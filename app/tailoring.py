@@ -1610,6 +1610,7 @@ def _usable_skills(job: JobOut) -> JobOut:
 def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut, scores=None, protect=None) -> dict:
     from app import core_skills, final_check, linefit
     from app.resume_render import project_points, render
+    from app.resume_duplicates import same_accomplishment
 
     scores = scores or {}
     floors = layout.strict_role_minimums(profile)
@@ -1628,7 +1629,8 @@ def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut,
             text = _first_sentence(original)
             normalized = final_check._norm(text)
             if (not normalized or normalized in printed or normalized in originals or record_id in used_ids
-                    or bank.is_placeholder(text) or final_check._PLACEHOLDER.search(text)):
+                    or bank.is_placeholder(text) or final_check._PLACEHOLDER.search(text)
+                    or any(same_accomplishment(text, b.text) for b in role.bullets)):
                 continue
             text = text if text.endswith((".", "!", "?")) else text + "."
             if final_check._unfinished(text):
@@ -1671,19 +1673,20 @@ def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut,
     measure = lambda r: render(r, job.title, job.company)
     opening = resume.summary.strip() or _first_sentence(profile.summary or "")
     alternatives = [opening]
-    used = {final_check._norm(s) for s in re.split(r"(?<=[.!?])\s+", opening)}
+    used_sentences = re.split(r"(?<=[.!?])\s+", opening)
     reserve = re.split(r"(?<=[.!?])\s+", profile.summary or "")
     reserve += [_first_sentence(r.text) for r in records
                 if r.owner_kind == "experience" and not r.caveat and final_check._norm(_first_sentence(r.text)) not in printed]
     for sentence in reserve:
         key = final_check._norm(sentence)
-        if not key or key in used or bank.is_placeholder(sentence) or final_check._PLACEHOLDER.search(sentence):
+        if (not key or bank.is_placeholder(sentence) or final_check._PLACEHOLDER.search(sentence)
+                or any(same_accomplishment(sentence, used) for used in used_sentences)):
             continue
         sentence = sentence if sentence.endswith((".", "!", "?")) else sentence + "."
         if final_check._unfinished(sentence):
             continue
         alternatives.append(f"{alternatives[-1]} {sentence}".strip())
-        used.add(key)
+        used_sentences.append(sentence)
         if len(alternatives) >= 7:
             break
     lines = linefit.browser_line_measure(measure(resume), [

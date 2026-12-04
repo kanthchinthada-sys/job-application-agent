@@ -47,6 +47,8 @@ def check_resume(resume, profile, job, priorities: list[dict] | None = None,
                  render=None, recent_ai_ids=()) -> dict:
     """Check (and where safe, fix) a tailored resume in place. Returns {problems, fixed, first_third}."""
     from app import bank, core_skills
+    from app.resume_duplicates import same_accomplishment
+
     problems: list[str] = []
     fixed: list[str] = []
 
@@ -79,23 +81,39 @@ def check_resume(resume, profile, job, priorities: list[dict] | None = None,
             if key in seen:
                 fixed.append(f"Removed a bullet said twice ({role.company} and {seen[key]}): \"{text[:70]}\"")
                 continue
+            if any(same_accomplishment(text, other.text) for other in keep):
+                fixed.append(f"Removed repeated work from {role.company}: \"{text[:70]}\"")
+                continue
             seen[key] = role.company
             keep.append(b)
         role.bullets = keep
 
+    for project in resume.projects:
+        highlights = project.get("highlights") or []
+        keep_indices = []
+        for index, text in enumerate(highlights):
+            if any(same_accomplishment(text, highlights[i]) for i in keep_indices):
+                fixed.append(f"Removed repeated project work from {project['name']}: \"{text[:70]}\"")
+            else:
+                keep_indices.append(index)
+        if len(keep_indices) < len(highlights):
+            project["highlights"] = [highlights[i] for i in keep_indices]
+            if "highlight_ids" in project:
+                ids = project["highlight_ids"]
+                project["highlight_ids"] = [ids[i] if i < len(ids) else None for i in keep_indices]
+
     # --- summary ----------------------------------------------------------------------------------------------
     sentences = [x for x in re.split(r"(?<=[.!?])\s+", resume.summary.strip()) if x]
-    unique, said = [], set()
+    unique = []
     for x in sentences:
         if _PLACEHOLDER.search(x):
             fixed.append(f"Removed placeholder text from the summary: \"{x}\"")
             continue
-        if _norm(x) in said:
-            fixed.append(f"Removed a summary sentence said twice: \"{x[:70]}\"")
+        if any(same_accomplishment(x, other) for other in unique):
+            fixed.append(f"Removed a repeated summary sentence: \"{x[:70]}\"")
             continue
         if _unfinished(x) or len(x.split()) < 3:
             problems.append(f"Unfinished summary sentence: \"{x}\"")
-        said.add(_norm(x))
         unique.append(x)
     resume.summary = " ".join(unique)
 

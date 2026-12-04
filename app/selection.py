@@ -354,7 +354,9 @@ def internal_names(profile: Profile) -> dict[str, list[str]]:
 
 
 def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ()) -> Plan:
-    from app import scorecard
+    from app import scorecard, technical_requirements
+    from app.resume_duplicates import same_accomplishment
+
     fam = scorecard.family(job.title, job.description)
     role_types, role_scores = classify(job)
     reqs = requirements(job, profile)
@@ -495,9 +497,30 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
             for part, v in parts.items():
                 covered[(qi, part)] = max(covered.get((qi, part), 0.0), v)
 
-    for rid in confirmed_gap_ids:
-        if (r := by_id.get(rid)) is not None and per_owner.get(r.owner, 0) < cap(r):
-            choose(rid)
+    requested = [rid for rid in confirmed_order if rid in by_id]
+    if requested:
+        skills = technical_requirements.for_job(job)
+
+        def priority(rid: str) -> tuple[int, int, int, float]:
+            matches = [(i, skill) for i, skill in enumerate(skills)
+                       if technical_requirements.supports(by_id[rid].text, skill.options)]
+            required = sum(skill.required for _, skill in matches)
+            first_specific = next((i for i, skill in matches if skill.required and len(skill.options) == 1), len(skills))
+            return required, -first_specific, len(matches) - required, relevance(rid) + boost(rid) + action(rid)
+
+        kept_requests: list[str] = []
+        for rid in sorted(requested, key=priority, reverse=True):
+            r = by_id[rid]
+            overlap = next((other for other in kept_requests if by_id[other].owner == r.owner
+                            and same_accomplishment(r.text, by_id[other].text)), None)
+            if overlap:
+                duplicates.append(f"{rid} (too close to {overlap})")
+            else:
+                kept_requests.append(rid)
+        for rid in sorted(kept_requests, key=confirmed_order.__getitem__):
+            r = by_id[rid]
+            if per_owner.get(r.owner, 0) < cap(r):
+                choose(rid)
     protected = set(chosen)
 
     def too_similar(r: BankRecord) -> str | None:
@@ -507,7 +530,7 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
             if c.owner != r.owner:
                 continue
             cw = _words(c.text)
-            if w and cw and len(w & cw) / len(w | cw) > 0.45:
+            if same_accomplishment(r.text, c.text) or (w and cw and len(w & cw) / len(w | cw) > 0.45):
                 return cid
         return None
 
@@ -758,7 +781,7 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
     return Plan(
         role_types=role_types, role_scores=role_scores, requirements=reqs, selected=selected,
         recent_ai_ids=recent_ai_ids, rows=rows,
-        gaps=gaps, excluded_by_status=list(dict.fromkeys(excluded)), removed_as_duplicate=duplicates,
+        gaps=gaps, excluded_by_status=list(dict.fromkeys(excluded)), removed_as_duplicate=list(dict.fromkeys(duplicates)),
         caveats={rid: by_id[rid].caveat for rid in chosen if by_id[rid].caveat}, eligibility=eligibility,
         scores={rid: round(value[rid] + (1000 if rid in confirmed_order else 50 if rid in protected else 0), 2)
                 for rid in chosen},

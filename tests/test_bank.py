@@ -427,3 +427,31 @@ def test_a_single_employer_gets_records_without_headings():
                 experience=[{"company": "Initech", "title": "Engineer", "start_date": "2021-01"}])
     records, _ = bank.parse_bank("• IN01: Fixed TPS report generation (fictional).", p)
     assert records[0].owner == "Initech"
+
+
+def test_confirmed_tool_swaps_use_one_slot_and_keep_the_postings_best_tool():
+    from app import selection
+    from app.schemas import BankRecord
+
+    profile = with_bank()
+    employer = profile.experience[0].company
+    template = "Built {tool} API tests for imaging services, checking authentication and tracing failures through pod logs."
+    candidates = [
+        BankRecord(id="RE01", text=template.format(tool="C++"), owner=employer,
+                   owner_kind="experience", status="verified"),
+        BankRecord(id="RE02", text=template.format(tool="Rust"), owner=employer,
+                   owner_kind="experience", status="verified"),
+        BankRecord(id="RE03", text="Compared Rust memory usage across batch sizes and documented the throughput trade-offs.",
+                   owner=employer, owner_kind="experience", status="verified"),
+    ]
+    profile = profile.model_copy(update={"experience_bank": [*profile.experience_bank, *candidates]})
+    job = SDET_JOB.model_copy(update={
+        "title": "Software Engineer",
+        "description": "Requirements:\n- Rust\n- API testing\nPreferred skills:\n- C++",
+        "required_skills": ["Rust", "API testing"],
+        "preferred_skills": ["C++"],
+    })
+    result = selection.plan(profile, job, tuple(record.id for record in candidates))
+    assert "RE02" in result.selected[employer] and "RE03" in result.selected[employer]
+    assert "RE01" not in result.selected[employer]
+    assert "RE01 (too close to RE02)" in result.removed_as_duplicate

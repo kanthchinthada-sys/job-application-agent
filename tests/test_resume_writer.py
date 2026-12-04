@@ -247,3 +247,25 @@ def test_prepare_and_each_generate_action_use_the_writer_and_keep_earlier_versio
             assert again[resume["id"]]["content"] == resume["content"]
         printed = c.get(f"/documents/{r2['id']}/print").text
         assert not re.search(r"\b(CH|NB|FF|TL|PR|FDE)\d{2}\b", printed)              # no record IDs on the page
+
+
+def test_near_duplicate_edited_bullets_and_project_points_are_removed():
+    from app import final_check
+    from app.tailoring import Bullet
+    from app.resume_duplicates import same_accomplishment
+
+    text = ("Ran {tool} load tests against distributed APIs, measuring response times and error rates "
+            "during sustained traffic.")
+    older = text.format(tool="JMeter")
+    variant = text.format(tool="Gatling")
+    distinct = "Validated Helm rollbacks with readiness checks and verified application recovery across supported releases."
+    resume, _ = _resume(FakeCloud())
+    resume.experience[0].bullets = [Bullet(text=item, original=item, changed=False) for item in (older, variant, distinct)]
+    resume.summary = f"{older} {variant} {distinct}"
+    resume.projects = [{"name": "Example project", "highlights": [older, variant, distinct],
+                        "highlight_ids": ["EX01", "EX02", "EX03"]}]
+    final_check.check_resume(resume, with_bank(), SDET_JOB)
+    assert [b.text for b in resume.experience[0].bullets] == [older, distinct]
+    assert resume.summary == f"{older} {distinct}"
+    assert resume.projects[0]["highlight_ids"] == ["EX01", "EX03"]
+    assert same_accomplishment(older, variant) and not same_accomplishment(older, distinct)
