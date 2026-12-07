@@ -40,6 +40,9 @@ def test_signed_out_you_see_sign_in_and_create_account_and_the_api_is_closed(tmp
         login = c.get("/login").text
         assert "Sign in" in login and "Create account" in login
         assert c.get("/jobs").status_code == 401
+        export = c.get("/documents/42/export", headers={"Accept": "text/html"}, follow_redirects=False)
+        assert export.status_code == 303 and export.headers["location"] == "/login?next=%2Fdocuments%2F42%2Fexport"
+        assert c.get("/documents/42/pdf").status_code == 401
         assert c.get("/health").status_code == 200
 
 
@@ -80,10 +83,14 @@ def test_another_account_cannot_see_your_documents_even_by_direct_url(tmp_path):
         app_id = a.post("/applications", json={"job_id": job["id"]}).json()["id"]
         doc = a.post(f"/applications/{app_id}/drafts", json={"kind": "cover_letter"}).json()
         assert a.get(f"/documents/{doc['id']}/download").status_code == 200
+        export = a.get(f"/documents/{doc['id']}/export")
+        assert export.status_code == 200 and export.headers["cache-control"] == "private, no-store"
+        assert f"/documents/{doc['id']}/pdf?inline=1" in export.text
 
         _sign_up(b, "sam.fictional")
         assert b.get("/jobs").json() == [] and b.get("/applications").json() == []
         for url in (f"/documents/{doc['id']}/download", f"/documents/{doc['id']}/print",
+                    f"/documents/{doc['id']}/export", f"/documents/{doc['id']}/pdf",
                     f"/applications/{app_id}", f"/applications/{app_id}/documents", f"/jobs/{job['id']}"):
             r = b.get(url)
             assert r.status_code == 404 or r.json() == [], (url, r.status_code)

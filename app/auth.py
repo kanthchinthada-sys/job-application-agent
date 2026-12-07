@@ -13,8 +13,10 @@ When on:
 
 import hashlib
 import hmac
+import re
 import secrets
 import time
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -27,6 +29,12 @@ SESSION_HOURS = 12
 MAX_FAILURES = 5
 LOCKOUT_SECONDS = 60
 OPEN_PATHS = {"/login", "/logout", "/health", "/health/live", "/integrations/gmail/callback"}
+
+
+def login_redirect(path: str) -> RedirectResponse:
+    """Retain the private PDF export page when opening it in a signed-out browser."""
+    next_query = "?" + urlencode({"next": path}) if re.fullmatch(r"/documents/[1-9][0-9]*/export", path) else ""
+    return RedirectResponse("/login" + next_query, status_code=303)
 
 
 class AuthState:
@@ -131,5 +139,5 @@ def install_auth(app: FastAPI, password: str | None) -> None:
         if auth is None or request.url.path in OPEN_PATHS or auth.valid(request.cookies.get(COOKIE)):
             return await call_next(request)
         if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
-            return RedirectResponse("/login", status_code=303)
+            return login_redirect(request.url.path)
         return JSONResponse(status_code=401, content={"detail": "Sign in first."})

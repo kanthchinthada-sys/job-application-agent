@@ -39,7 +39,7 @@ def test_verified_match_preview_revalidates_approval_and_keeps_versions(client, 
     assert report["score"] == 12.5
     assert report["required"] == {"total": 3, "covered": 0, "demonstrated": 0}
     assert report["preferred"] == {"total": 2, "covered": 1, "demonstrated": 0}
-    assert [r["placement"] for r in report["rows"]] == ["verified", "gap", "verified", "skills", "profile"]
+    assert [r["placement"] for r in report["rows"]] == ["verified", "gap", "verified", "skills", "verified"]
     evidence = f"{base}/verified-evidence"
     assert client.post(evidence, json={"keyword": "Cypress", "record_id": "EX02"}).status_code == 409
     assert client.post(evidence, json={"keyword": "AWS", "record_id": "EX03"}).status_code == 409
@@ -241,3 +241,115 @@ def test_uncatalogued_gap_can_use_model_selected_work_from_a_resume(client, prof
     assert draft["draft_is_related"] and draft["draft_text"] == source
     assert draft["review_text"] == proposal
     assert "Cite numbered evidence" in fake_llm.calls[1]["user"]
+
+
+def test_a_saved_bullet_closes_a_pending_gap_even_when_it_cannot_be_inserted(
+        client, db_path, profile_data, make_job, fake_llm):
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="QA Engineer", description="Required skills:\n- Cypress",
+                   required_skills=["Cypress"], preferred_skills=[])
+    doc = _draft(client, db_path, profile_data, make_job, job)
+    url = f"/experience-gaps?job_id={job['id']}"
+    gap, = client.get(url).raise_for_status().json()
+    profile_data["experience_bank"] = [{
+        "id": "EX01", "owner": profile_data["experience"][0]["company"], "owner_kind": "experience",
+        "status": "verified", "text": "Reviewed Cypress fixture design and suggested test data isolation.",
+        "caveat": "Design review only.",
+    }]
+    client.put("/profile", json=profile_data).raise_for_status()
+
+    draft = client.post(f"/experience-gaps/{gap['id']}/draft").raise_for_status().json()
+    assert draft["already_covered"] and not fake_llm.calls
+    assert client.get(url).raise_for_status().json() == []
+    assert not client.get(f"/jobs/{job['id']}").raise_for_status().json().get("pending_technical_gaps")
+    row, = client.get(f"/documents/{doc.id}/technical-coverage").raise_for_status().json()["rows"]
+    assert row["placement"] == "verified" and not row["options"] and not row["needs_bank_evidence"]
+    assert row["evidence"] == profile_data["experience_bank"][0]["text"]
+
+
+def test_a_proposal_repeating_verified_work_is_replaced_before_it_can_be_confirmed(
+        client, profile_data, make_job, fake_llm):
+    from app.resume_duplicates import same_accomplishment
+
+    owner = profile_data["experience"][0]["company"]
+    template = ("Tested REST integrations with {tool}, comparing request behavior against browser failures "
+                "and documenting discrepancies for investigation alongside developers.")
+    profile_data["experience_bank"] = [{
+        "id": "EX01", "owner": owner, "owner_kind": "experience",
+        "status": "verified", "text": template.format(tool="Postman"),
+    }]
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="QA Engineer", description="Required skills:\n- SoapUI",
+                   required_skills=["SoapUI"], preferred_skills=[])
+    gap, = client.get(f"/experience-gaps?job_id={job['id']}").raise_for_status().json()
+    duplicate = template.format(tool="SoapUI")
+    fake_llm.answer = {"owner": owner, "text": duplicate,
+                       "review_bullet": "If confirmed: " + duplicate}
+    url = f"/experience-gaps/{gap['id']}"
+    draft = client.post(f"{url}/draft").raise_for_status().json()
+    proposal = draft["review_text"].removeprefix("If confirmed: ")
+    assert "SoapUI" in proposal and not same_accomplishment(proposal, duplicate)
+    assert any("repeats a saved bullet" in call["user"] for call in fake_llm.calls)
+    confirmed = client.post(f"{url}/confirm", json={"owner": draft["draft_owner"], "text": proposal, "confirmed": True})
+    confirmed.raise_for_status()
+    client.app.state.preparer.wait()
+    assert client.get(f"/experience-gaps?job_id={job['id']}").raise_for_status().json() == []
+
+
+def test_prototype_is_available_as_saved_evidence_for_the_first_resume(client, profile_data, make_job, fake_llm):
+    owner = profile_data["experience"][1]["company"]
+    text = "Built a reconciliation prototype that converted business mapping rules into executable validation checks."
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="Forward Deployed Engineer", description="Required skills:\n- Prototyping",
+                   required_skills=["Prototyping"], preferred_skills=[])
+    params = {"job_id": job["id"]}
+    gap, = client.get("/experience-gaps", params=params).raise_for_status().json()
+    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
+                                        "status": "verified", "text": text}]
+    client.put("/profile", json=profile_data).raise_for_status()
+
+    assert client.post(f"/experience-gaps/{gap['id']}/draft").raise_for_status().json()["already_covered"]
+    assert not fake_llm.calls
+    assert client.get("/experience-gaps", params=params).raise_for_status().json() == []
+    choices = client.get("/experience-gaps/verified", params=params).raise_for_status().json()
+    assert choices[0]["options"][0]["record_id"] == "EX01"
+    reply = client.post("/experience-gaps/confirm", json={**params, "verified_ids": ["EX01"], "items": [],
+                                                        "confirmed": True}).raise_for_status().json()
+    assert reply["record_ids"] == ["EX01"]
+    client.app.state.preparer.wait()
+    aid, = reply["application_ids"]
+    documents = client.get(f"/applications/{aid}/documents").raise_for_status().json()
+    content = next(d["content"] for d in documents if d["kind"] == "resume")
+    assert text in content
+    assert len(client.get("/profile").raise_for_status().json()["experience_bank"]) == 1
+
+
+def test_repeated_fallback_offers_existing_related_bullet_without_copying_it(
+        client, db_path, profile_data, make_job, fake_llm, monkeypatch):
+    from app import tailoring
+
+    owner = profile_data["experience"][0]["company"]
+    template = ("Validated REST API integrations with {tool}, reconciling response fields against expected "
+                "mappings and investigating rejected records during checkout.")
+    verified = template.format(tool="Postman")
+    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
+                                        "status": "verified", "text": verified}]
+    client.put("/profile", json=profile_data).raise_for_status()
+    job = make_job(title="Integration Engineer", description="Required skills:\n- Salesforce",
+                   required_skills=["Salesforce"], preferred_skills=[])
+    doc = _draft(client, db_path, profile_data, make_job, job)
+    resume = tailoring.TailoredResume.model_validate_json(doc.content)
+    resume.experience[0].bullets.append(tailoring.Bullet(text=verified, original=verified, changed=False, source_id="EX01"))
+    with closing(database.connect(db_path)) as conn:
+        repository.add_document(conn, doc.application_id, "resume", "", resume.model_dump_json(), "ai", None, {})
+    gap, = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()
+    monkeypatch.setattr(gap_review, "_fallback_examples", lambda skill: (template.format(tool=skill),))
+    fake_llm.answer = {}
+    url = f"/experience-gaps/{gap['id']}"
+    suggestion = client.post(f"{url}/draft").raise_for_status().json()
+    assert suggestion["draft_reused_id"] == "EX01" and suggestion["draft_text"] == verified
+    confirmed = client.post(f"{url}/confirm", json={"owner": owner, "text": verified,
+                                                   "confirmed": True, "related": True}).raise_for_status().json()
+    assert confirmed["record_id"] == "EX01"
+    client.app.state.preparer.wait()
+    assert len(client.get("/profile").raise_for_status().json()["experience_bank"]) == 1

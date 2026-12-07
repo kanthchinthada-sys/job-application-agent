@@ -33,6 +33,13 @@
         <button class="secondary tight" type="button" (click)="signOut()">Sign out</button>
       }
     </header>
-    <main><router-outlet /></main>
+    <main>
+      @if (failedRoute(); as route) {
+        <div class="msg warn" role="status">The page didn’t load. Reconnect if you’re offline, then reload the app.
+          <button class="secondary tight" type="button" (click)="reloadApp(route)">Reload app</button>
+        </div>
+      }
+      <router-outlet />
+    </main>
   </div>
 </div>

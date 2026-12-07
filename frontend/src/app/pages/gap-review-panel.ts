@@ -6,7 +6,7 @@ import { Api, ApiError } from '../api';
 import { GapSuggestion, VerifiedGapEvidence } from '../models';
 
 /** What you are about to add for one gap: the AI's line (or your own), where it happened, and your confirmation. */
-type GapEdit = { owner: string; text: string; confirmed: boolean };
+type GapEdit = { owner: string; text: string; confirmed: boolean; suggested?: boolean };
 interface GapForm extends GapEdit { drafting: boolean; failed: string; validation: string; showDirect: boolean; }
 
 @Component({
@@ -30,6 +30,9 @@ interface GapForm extends GapEdit { drafting: boolean; failed: string; validatio
                 <p>{{ option.text }}</p>
                 <label class="small"><input type="checkbox" role="switch" [checked]="selectedVerified().includes(option.record_id)"
                     [disabled]="saving()" (change)="toggleVerified(option.record_id)"> Include verified {{ r.keyword }} bullet in next résumé</label>
+                <button type="button" class="secondary" [disabled]="saving()" (click)="approveAll(option.record_id)">
+                  Use saved {{ r.keyword }} bullet and update résumé
+                </button>
               </div>
             }
           }
@@ -62,7 +65,7 @@ interface GapForm extends GapEdit { drafting: boolean; failed: string; validatio
                   }
                   @if (r.draft_text) {
                     <button type="button" class="primary" [disabled]="saving() || f.drafting"
-                            (click)="acceptDraft(r, r.draft_owner, r.draft_text, true)">Use related bullet and update résumé</button>
+                            (click)="acceptDraft(r, r.draft_owner, r.draft_text, true)">{{ r.draft_reused_id ? 'Use saved bullet and update résumé' : 'Use related bullet and update résumé' }}</button>
                   }
                   <button type="button" class="secondary" [disabled]="saving() || f.drafting || f.confirmed"
                           (click)="write(r, true, r.draft_owner ?? undefined)">{{ r.review_text ? 'Rewrite bullet' : 'Suggest a bullet' }}</button>
@@ -161,13 +164,20 @@ export class GapReviewPanel {
       this.draftKey = account ? `job-agent.gap-edits.${account.username ?? 'local'}` : undefined;
       const edits = this.savedEdits();
       const kept = this.forms();
-      this.forms.set(Object.fromEntries(rows.map(r => {
-        const saved = kept[r.id] ?? edits[r.id];
-        const superseded = r.superseded_texts?.some(text =>
-          text.replace(/^\s*if confirmed:\s*/i, '').trim() === saved?.text.trim());
-        if (superseded) this.storeEdits(undefined, [r.id]);
-        return [r.id, superseded ? this.formFor(r) : kept[r.id] ?? this.formFor(r, edits[r.id])];
+      const previous = new Map(this.suggestions().map(row => [row.id, row]));
+      const refreshed: GapSuggestion[] = [];
+      this.forms.set(Object.fromEntries(rows.map(row => {
+        const saved = kept[row.id] ?? edits[row.id];
+        if (saved && this.wasReplaced(row, saved, previous.get(row.id))) {
+          refreshed.push(row);
+          return [row.id, this.formFor(row)];
+        }
+        return [row.id, kept[row.id] ?? this.formFor(row, edits[row.id])];
       })));
+      if (refreshed.length) {
+        this.storeEdits(undefined, refreshed.map(row => row.id));
+        this.message.set(`Updated ${refreshed.map(row => row.skill).join(', ')}. Review the new wording before selecting those bullets.`);
+      }
       this.suggestions.set(rows);
       this.verified.set(verified);
       this.restoreVerified(verified);
@@ -179,8 +189,19 @@ export class GapReviewPanel {
       if (!current() || this.jobId() !== jobId) break;
       const form = this.forms()[r.id];
       if (!r.draft_text && !form?.text) await this.write(r, false, form?.owner);
-      else if (r.draft_text && !r.draft_is_related && !r.record_id) await this.stage(r.id);
     }
+  }
+
+  private isSuggestion(row: GapSuggestion | undefined, edit: GapEdit) {
+    const text = edit.text.trim();
+    return !!row && !!text && row.draft_owner === edit.owner &&
+      (this.proposalText(row).trim() === text || (!row.draft_is_related && row.draft_text?.trim() === text));
+  }
+
+  private wasReplaced(row: GapSuggestion, edit: GapEdit, previous?: GapSuggestion) {
+    const retired = row.superseded_texts?.some(text =>
+      text.replace(/^\s*if confirmed:\s*/i, '').trim() === edit.text.trim());
+    return retired || ((edit.suggested || this.isSuggestion(previous, edit)) && !this.isSuggestion(row, edit));
   }
 
   private formFor(r: GapSuggestion, edit?: GapEdit): GapForm {
@@ -199,7 +220,8 @@ export class GapReviewPanel {
     const edits = this.savedEdits();
     if (save !== undefined && this.forms()[save]) {
       const { owner, text, confirmed } = this.forms()[save];
-      edits[save] = { owner, text, confirmed };
+      const edit = { owner, text, confirmed };
+      edits[save] = { ...edit, suggested: this.isSuggestion(this.suggestions().find(row => row.id === save), edit) };
     }
     for (const id of remove) delete edits[id];
     try { sessionStorage.setItem(this.draftKey, JSON.stringify(edits)); } catch { /* storage unavailable */ }
@@ -223,6 +245,10 @@ export class GapReviewPanel {
     const started = this.forms()[r.id];
     try {
       const d = await this.api.draftGap(r.id, again, owner);
+      if (d.already_covered) {
+        this.refreshClosedGap(r.id);
+        return;
+      }
       const updated = { ...r, ...d, review_text: d.review_text ?? (d.record_id && d.record_id === r.record_id ? r.review_text : null) };
       this.suggestions.update(rows => rows.map(x => x.id === r.id ? updated : x));
       if (this.forms()[r.id] === started) {
@@ -233,10 +259,17 @@ export class GapReviewPanel {
       } else {
         this.patch(r.id, { drafting: false });
       }
-      if (d.draft_owner && d.draft_text && !d.record_id && !d.draft_is_related) await this.stage(r.id);
     } catch (e) {
-      this.patch(r.id, { drafting: false, failed: (e as ApiError).message });
+      if ((e as ApiError).status === 404) this.refreshClosedGap(r.id);
+      else this.patch(r.id, { drafting: false, failed: (e as ApiError).message });
     }
+  }
+
+  private refreshClosedGap(id: number) {
+    this.storeEdits(undefined, [id]);
+    this.suggestions.update(rows => rows.filter(row => row.id !== id));
+    this.changed.emit();
+    void this.load(this.jobId(), this.requirementsKey());
   }
 
   protected toggleDirect(row: GapSuggestion) {
@@ -264,20 +297,10 @@ export class GapReviewPanel {
         this.suggestions.update(rows => rows.filter(x => x.id !== row.id));
       }
       this.changed.emit();
-    } catch (error) { this.message.set((error as ApiError).message); }
-    finally { this.saving.set(false); }
-  }
-
-  private async stage(id: number) {
-    try {
-      const record = await this.api.saveGapForReview(id);
-      this.suggestions.update(rows => rows.map(r => r.id === id ? { ...r, record_id: record.id, review_text: record.text } : r));
-      this.patch(id, { failed: '' });
-      return record.id;
-    } catch (e) {
-      this.patch(id, { failed: (e as ApiError).message });
-      return null;
-    }
+    } catch (error) {
+      if ((error as ApiError).status === 404) this.refreshClosedGap(row.id);
+      else this.message.set((error as ApiError).message);
+    } finally { this.saving.set(false); }
   }
 
   private verifiedKey() { return this.draftKey ? `${this.draftKey}.verified.${this.jobId()}` : undefined; }
@@ -335,9 +358,9 @@ export class GapReviewPanel {
     return n ? `Generate résumé with ${n} selected bullet${n > 1 ? 's' : ''}` : 'Select bullets for the next résumé';
   });
 
-  protected async approveAll() {
-    const rows = this.ready();
-    const verified = this.selectedVerified();
+  protected async approveAll(verifiedId?: string) {
+    const rows = verifiedId ? [] : this.ready();
+    const verified = verifiedId ? [verifiedId] : this.selectedVerified();
     this.saving.set(true);
     this.message.set('');
     try {
@@ -355,9 +378,10 @@ export class GapReviewPanel {
       if (result.application_ids.length) this.latestApp.set(result.application_ids[0]);
       this.storeEdits(undefined, [...done]);
       this.suggestions.update(list => list.filter(x => !done.has(x.id)));
+      if (issues.length) void this.load(this.jobId(), this.requirementsKey());
       if (result.record_ids.length) {
         this.verified.update(list => list.filter(row => !row.options.some(option => verified.includes(option.record_id))));
-        this.selectedVerified.set([]);
+        this.selectedVerified.update(ids => ids.filter(id => !verified.includes(id)));
         this.saveVerified();
         this.changed.emit();
       }

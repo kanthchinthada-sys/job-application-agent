@@ -20,14 +20,23 @@ GH_JOB_URL = "https://boards.greenhouse.io/examplecorp/jobs/111"     # served by
 
 
 @pytest.fixture
-def ui(page: Page) -> Page:
+def ui(browser_page: Page) -> Page:
+    page = browser_page
     page.goto("/ui/")
-    expect(page.get_by_role("link", name="Saved jobs", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Saved jobs", exact=True)).to_be_visible()
     return page
 
 
+def main_nav(page: Page, name: str):
+    menu = page.get_by_role("button", name="Menu", exact=True)
+    nav = page.get_by_role("navigation", name="Main", exact=True)
+    if menu.is_visible():
+        menu.tap() if page.evaluate("navigator.maxTouchPoints > 0") else menu.click()
+    nav.get_by_role("link", name=name, exact=True).click()
+
+
 def save_profile(page: Page):
-    page.get_by_role("link", name="Profile", exact=True).click()
+    main_nav(page, "Profile")
     page.get_by_role("button", name="Load fictional example").click()
     box = page.get_by_label("Profile JSON")
     expect(box).to_have_value(re.compile("FICTIONAL"))
@@ -40,7 +49,7 @@ def save_profile(page: Page):
 
 def import_job(page: Page):
     """Add a job the simple way: import it from its link (a Greenhouse link needs nothing else)."""
-    page.get_by_role("link", name="+ Add job").click()
+    main_nav(page, "+ Add job")
     page.get_by_role("button", name="Import from link").click()
     # Wait until Angular has rendered the page: typing within milliseconds of opening it is wiped out by the
     # first render on a fast machine.
@@ -69,7 +78,7 @@ def generate(page: Page, which: str):
 def test_add_job_from_a_pasted_description(ui: Page):
     posting = ("Senior Software Engineer in Test\nContoso Health (fictional) · Toronto, ON (Hybrid)\n\n"
                "Requirements\n- Python and Playwright\n- Kubernetes\n\nAbout Contoso Health\nFICTIONAL.\n")
-    ui.get_by_role("link", name="+ Add job").click()
+    main_nav(ui, "+ Add job")
     expect(ui.get_by_role("button", name="Add job", exact=True)).to_be_enabled()
     ui.get_by_label("Job description").fill(posting)
     ui.get_by_role("button", name="Add job", exact=True).click()
@@ -98,7 +107,7 @@ def test_a_missing_company_is_highlighted_and_your_correction_beats_a_late_ai_an
     posting = ("Senior Quality Engineer (fictional)\nRemote, Canada\n\nAbout the role\nYou will own test strategy. "
                "You'll pair with Tailspin Toys (fictional) engineers daily.\n\nWhat we're looking for\n"
                "- Experience with Cypress, Postman and SQL.\n")
-    ui.get_by_role("link", name="+ Add job").click()
+    main_nav(ui, "+ Add job")
     ui.get_by_label("Job description").fill(posting)
     ui.get_by_role("button", name="Add job", exact=True).click()
     added = ui.get_by_test_id("added-job")
@@ -178,7 +187,7 @@ def test_no_profile_message_and_ai_status(ui: Page):
     expect(ui.get_by_test_id("ai-status")).to_have_text(re.compile("AI ready"))
     ui.get_by_test_id("ai-status").click()
     expect(ui.get_by_test_id("ai-model")).to_have_text("fake-e2e-model")
-    ui.get_by_role("link", name="Profile", exact=True).click()
+    main_nav(ui, "Profile")
     expect(ui.get_by_role("heading", name="Get started: upload your resume")).to_be_visible()
 
 
@@ -220,7 +229,7 @@ def test_resume_preview_and_print_page(ui: Page):
 def test_match_shows_related_experience_and_ai_second_look(ui: Page):
     save_profile(ui)
     import_job(ui)
-    ui.get_by_role("link", name="Saved jobs").click()
+    main_nav(ui, "Saved jobs")
     ui.get_by_role("button", name="Skill match").click()
     match = ui.get_by_test_id("match")
     expect(match).to_contain_text("shown by your profile")
@@ -249,7 +258,7 @@ def test_experience_bank_import_search_and_confirm(ui: Page):
 def test_find_jobs_opens_workspace_to_prepare_documents(ui: Page):
     ui.set_viewport_size({"width": 1300, "height": 375})
     save_profile(ui)
-    ui.get_by_role("link", name="Find jobs").click()
+    main_nav(ui, "Find jobs")
     ui.get_by_label("Job title").fill("QA Engineer")
     ui.get_by_label("Country").select_option("CA")
     ui.get_by_role("button", name="7 days").click()
@@ -277,7 +286,7 @@ def test_find_jobs_opens_workspace_to_prepare_documents(ui: Page):
     ui.get_by_test_id("generate-both").click()
     expect(ui.get_by_test_id("status-cover_letter")).to_contain_text("Ready", timeout=30000)
     expect(ui.get_by_test_id("status-resume")).to_contain_text("Ready", timeout=30000)
-    ui.get_by_role("link", name="Find jobs").click()                  # come back: the search is still there
+    main_nav(ui, "Find jobs")                  # come back: the search is still there
     row = ui.get_by_test_id("found-jobs").locator("tr", has_text="Globex (fictional)")
     expect(row.get_by_role("link", name="Open application")).to_be_visible()
     expect(ui.get_by_label("Job title")).to_have_value("QA Engineer")
@@ -622,3 +631,54 @@ def test_tracking_activity_retries_and_opens_its_document_version(ui: Page):
     expect(ui).to_have_url(re.compile(rf"[?&]doc={doc['id']}$"))
     ui.get_by_role("tab", name="Activity & notes").click()
     expect(ui.get_by_role("textbox", name="Notes")).to_have_value("Fictional recruiter follow-up.")
+
+
+def test_replaced_gap_draft_clears_its_cached_confirmation_and_preserves_other_edits(ui: Page):
+    save_profile(ui)
+    profile = ui.request.get("/profile").json()
+    profile.pop("updated_at", None)
+    owner = profile["experience"][0]["company"]
+    template = ("Tested REST integrations with {tool}, comparing request behavior against browser failures "
+                "and documenting discrepancies for investigation alongside developers.")
+    old = template.format(tool="SoapUI")
+    profile["experience_bank"] = [
+        {"id": "EX01", "owner": owner, "owner_kind": "experience", "status": "verified",
+         "text": template.format(tool="Postman")},
+        {"id": "EX02", "owner": owner, "owner_kind": "experience", "status": "unverified",
+         "group": "SoapUI", "text": "If confirmed: " + old},
+    ]
+    assert ui.request.put("/profile", data=profile).ok
+    skills = ["SoapUI", "Cypress"]
+    job = ui.request.post("/jobs", data={"title": "QA Engineer", "company": "Example Shop (fictional)",
+        "description": "Required skills:\n- SoapUI\n- Cypress", "required_skills": skills}).json()
+    aid = ui.request.post("/applications", data={"job_id": job["id"]}).json()["id"]
+    assert ui.request.post(f"/applications/{aid}/drafts", data={"kind": "resume"}).ok
+    gaps = {row["skill"]: row["id"] for row in ui.request.get(f"/experience-gaps?job_id={job['id']}").json()}
+    response = ui.request.post(f"/experience-gaps/{gaps['SoapUI']}/draft")
+    assert response.ok, response.text()
+    new = response.json()["review_text"].removeprefix("If confirmed: ")
+    assert new != old
+    manual = "Automated Cypress browser checks for saved invoice exports, verifying the accounting period in downloaded reports."
+    me = ui.request.get("/auth/me").json()
+    key = "job-agent.gap-edits." + (me["username"] or "local")
+    ui.evaluate("([key, edits]) => sessionStorage.setItem(key, JSON.stringify(edits))", [key, {
+        str(gaps["SoapUI"]): {"owner": owner, "text": old, "confirmed": True},
+        str(gaps["Cypress"]): {"owner": owner, "text": manual, "confirmed": True},
+    }])
+
+    ui.goto(f"/ui/#/applications/{aid}?tab=match")
+    soap = ui.get_by_test_id(f"gap-row-{gaps['SoapUI']}")
+    cypress = ui.get_by_test_id(f"gap-row-{gaps['Cypress']}")
+    expect(soap.get_by_role("textbox")).to_have_value(new)
+    expect(soap.get_by_role("switch")).not_to_be_checked()
+    expect(cypress.get_by_role("textbox")).to_have_value(manual)
+    expect(cypress.get_by_role("switch")).to_be_checked()
+    expect(ui.get_by_test_id("gap-result")).to_contain_text("Updated SoapUI")
+
+    soap.get_by_role("switch").check()
+    ui.get_by_role("button", name="Generate résumé with 2 selected bullets").click()
+    expect(ui.get_by_test_id("gap-result")).to_contain_text("2 lines verified")
+    ui.get_by_role("link", name="Open application and check resume progress").click()
+    expect(ui.get_by_test_id("status-resume")).to_contain_text("v2", timeout=30_000)
+    latest = next(doc for doc in ui.request.get(f"/applications/{aid}/documents").json() if doc["kind"] == "resume")
+    assert new in latest["content"] and manual in latest["content"] and old not in latest["content"]

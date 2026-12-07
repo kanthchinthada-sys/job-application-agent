@@ -123,11 +123,12 @@ def analyze(resume: tailoring.TailoredResume, profile: Profile, job: JobOut) -> 
                 row.placement = placement
                 row.evidence, row.owner = hit
                 break
+        saved = next((record for record in records if _mentions(record.text, terms)), None)
         if row.placement != "bullet":
             row.options = _options(resume, records, terms, printed)
         if row.placement == "gap":
-            if row.options:
-                row.placement = "verified"
+            if saved:
+                row.placement, row.evidence, row.owner = "verified", saved.text, saved.owner
             elif proof := technical_requirements.profile_evidence(profile, terms):
                 row.evidence = proof
                 row.placement = "profile"
@@ -137,8 +138,7 @@ def analyze(resume: tailoring.TailoredResume, profile: Profile, job: JobOut) -> 
                                 and "(related:" in found), None):
                 row.evidence = proof
                 row.placement = "transferable"
-        row.needs_bank_evidence = row.placement in {"gap", "transferable"} or (
-            row.placement == "profile" and not any(_mentions(record.text, terms) for record in records))
+        row.needs_bank_evidence = not saved and row.placement in {"gap", "transferable", "profile"}
         rows.append(row)
     required, preferred = _counts(rows, True), _counts(rows, False)
     weight = 2 * required.total + preferred.total

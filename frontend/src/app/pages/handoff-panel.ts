@@ -1,6 +1,8 @@
 import { Component, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
+import { copyText } from '../clipboard';
+
 import { Api, ApiError } from '../api';
 import { Handoff } from '../models';
 import { Msg, MsgBox } from '../ui';
@@ -21,6 +23,7 @@ import { Msg, MsgBox } from '../ui';
           @else { No posting link saved. }
           @if (h.resume) { · <a [href]="'/documents/' + h.resume.id + '/print'">Open tailored resume (v{{ h.resume.version }})</a> }
         </p>
+        <app-msg [msg]="copyMsg()" />
         <table class="small">
           <tbody>
             @for (f of h.copy_fields; track f.label) {
@@ -100,5 +103,14 @@ export class HandoffPanel {
     }
   }
 
-  copy(text: string) { navigator.clipboard?.writeText(text); }
+  protected readonly copyMsg = signal<Msg | null>(null);
+
+  async copy(text: string) {
+    try {
+      await copyText(text);
+      this.copyMsg.set({ kind: 'ok', text: 'Copied.' });
+    } catch {
+      this.copyMsg.set({ kind: 'bad', text: 'Could not copy. Select the text to copy it manually.' });
+    }
+  }
 }

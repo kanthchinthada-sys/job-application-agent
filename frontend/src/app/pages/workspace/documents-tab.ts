@@ -2,6 +2,8 @@ import { DatePipe, DecimalPipe } from '@angular/common';
 import { Component, computed, DestroyRef, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
+import { copyText } from '../../clipboard';
+
 import { Api, ApiError } from '../../api';
 import { Application, Doc, Job, Preparation } from '../../models';
 import { Msg, MsgBox } from '../../ui';
@@ -126,6 +128,7 @@ export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter
     <details class="card tools" data-testid="application-tools">
       <summary><b>Application tools</b> · screening answers, manual checklist, Greenhouse assisted plan</summary>
       <h3>Screening answers</h3>
+      <app-msg [msg]="answerMsg()" />
       <div class="row">
         <input class="wide" aria-label="Screening question" [(ngModel)]="question" placeholder="e.g. Are you legally eligible to work in Canada?">
         <button class="secondary tight" type="button" [disabled]="answering()" (click)="draftAnswer()">
@@ -137,9 +140,11 @@ export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter
           @for (w of a.review?.warnings ?? []; track $index) { <div class="small warn-text">⚠ {{ w }}</div> }
           <textarea [attr.aria-label]="'Answer to ' + a.question" [ngModel]="a.content" (ngModelChange)="answerEdits.set(a.id, $event)"></textarea>
           <div class="actions">
-            <button class="secondary" type="button" (click)="saveAnswer(a)">Save edits as new version</button>
-            <button class="secondary" type="button" (click)="copy(answerEdits.get(a.id) ?? a.content)">Copy</button>
+            <button class="secondary" type="button" [disabled]="savingAnswer() !== null || !hasAnswerEdit(a)" (click)="saveAnswer(a)">
+              {{ savingAnswer() === a.id ? 'Saving…' : 'Save edits as new version' }}</button>
+            <button class="secondary" type="button" (click)="copy(a)">Copy</button>
           </div>
+          @if (answerFeedback()?.id === a.id) { <app-msg [msg]="answerFeedback()!.msg" /> }
         </div>
       }
       <h3>Apply by hand: checklist</h3>
@@ -164,6 +169,9 @@ export class DocumentsTab {
   protected readonly prep = signal<Preparation | null>(null);
   protected readonly starting = signal(false);
   protected readonly msg = signal<Msg | null>(null);
+  protected readonly answerMsg = signal<Msg | null>(null);
+  protected readonly answerFeedback = signal<{ id: number; msg: Msg } | null>(null);
+  protected readonly savingAnswer = signal<number | null>(null);
   protected readonly view = signal<Kind>('resume');
   private readonly picked = signal<Record<string, number>>({});
   protected readonly profileUpdatedAt = signal<string | null>(null);
@@ -352,32 +360,49 @@ export class DocumentsTab {
   }
 
   async draftAnswer() {
-    const q = this.question().trim();
-    if (!q) { this.msg.set({ kind: 'bad', text: 'Type the screening question first.' }); return; }
     if (this.answering()) return;
+    const q = this.question().trim();
+    this.answerMsg.set(null);
+    if (!q) { this.answerMsg.set({ kind: 'bad', text: 'Type the screening question first.' }); return; }
     this.answering.set(true);
     try {
       await this.api.draft(this.application().id, { kind: 'screening_answer', question: q });
       this.question.set('');
       await this.loadDocs();
     } catch (e) {
-      this.msg.set({ kind: 'bad', text: (e as ApiError).message });
+      this.answerMsg.set({ kind: 'bad', text: (e as ApiError).message });
     } finally {
       this.answering.set(false);
     }
   }
 
+  protected hasAnswerEdit(a: Doc) {
+    const edit = this.answerEdits.get(a.id);
+    return edit !== undefined && edit !== a.content && !!edit.trim();
+  }
+
   async saveAnswer(a: Doc) {
-    const text = this.answerEdits.get(a.id);
-    if (text === undefined || text === a.content) return;
+    if (!this.hasAnswerEdit(a) || this.savingAnswer() !== null) return;
+    this.answerFeedback.set(null);
+    this.savingAnswer.set(a.id);
     try {
-      await this.api.saveVersion(a.id, text);
+      const saved = await this.api.saveVersion(a.id, this.answerEdits.get(a.id)!);
       this.answerEdits.delete(a.id);
       await this.loadDocs();
+      this.answerFeedback.set({ id: saved.id, msg: { kind: 'ok', text: `Saved as version ${saved.version}.` } });
     } catch (e) {
-      this.msg.set({ kind: 'bad', text: (e as ApiError).message });
+      this.answerFeedback.set({ id: a.id, msg: { kind: 'bad', text: (e as ApiError).message } });
+    } finally {
+      this.savingAnswer.set(null);
     }
   }
 
-  copy(text: string) { navigator.clipboard?.writeText(text); }
+  async copy(a: Doc) {
+    try {
+      await copyText(this.answerEdits.get(a.id) ?? a.content);
+      this.answerFeedback.set({ id: a.id, msg: { kind: 'ok', text: 'Screening answer copied.' } });
+    } catch {
+      this.answerFeedback.set({ id: a.id, msg: { kind: 'bad', text: 'Could not copy. Select the text in the answer field.' } });
+    }
+  }
 }

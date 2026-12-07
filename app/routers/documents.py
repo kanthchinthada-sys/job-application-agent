@@ -171,14 +171,15 @@ def print_resume(document_id: Id, conn: Conn):
         else:
             contact = profile.contact.model_dump(mode="json")
             return HTMLResponse(resume_render.render_letter(doc.content, profile.full_name, contact,
-                                                            app.job_title, app.company))
+                                                            app.job_title, app.company,
+                                                            export_url=f"/documents/{doc.id}/export"))
     if doc.kind != "resume":
         return HTMLResponse(_text_page(doc.content, f"{_KIND_NAME.get(doc.kind, 'Document')} · {app.job_title} at "
                                                     f"{app.company}"))
     resume = tailoring.TailoredResume.model_validate_json(doc.content)
     strict = repository.get_profile(conn).resume_settings.strict_layout
     return resume_render.render(resume, app.job_title, app.company,
-                                download_url=f"/documents/{document_id}/pdf?force_download=1" if strict else None)
+                                download_url=f"/documents/{document_id}/export" if strict else None)
 
 
 def _pdf_bytes(html: str) -> bytes:
@@ -200,6 +201,36 @@ def _resume_pdf(resume, profile, job_title: str, company: str) -> bytes:
         raise
     except Exception as exc:
         raise HTTPException(503, "Could not verify the résumé PDF. Try again when Chromium is available.") from exc
+
+
+@router.get("/documents/{document_id}/export", response_class=HTMLResponse, include_in_schema=False)
+def export_pdf(document_id: Id, conn: Conn):
+    """Provide private download controls in a regular browser tab."""
+    doc = repository.get_document(conn, document_id)
+    title = _KIND_NAME.get(doc.kind, "Document")
+    pdf_url = f"/documents/{doc.id}/pdf"
+    return HTMLResponse(f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Save {title.lower()} PDF · Job Application Agent</title>
+<style>
+body{{font:16px/1.5 system-ui,sans-serif;margin:0;background:#f3f4f6;color:#111827}}
+main{{max-width:36rem;margin:2rem auto;padding:0 1rem}}
+h1{{font-size:1.5rem}}
+a{{color:#2457c5}}
+.controls{{display:flex;flex-wrap:wrap;gap:.75rem}}
+.controls a{{display:inline-flex;align-items:center;min-height:44px;padding:0 .9rem;border:1px solid #2457c5;
+border-radius:.5rem;background:#fff;text-decoration:none;font-weight:600}}
+.controls a:first-child{{background:#2457c5;color:#fff}}
+</style></head><body><main>
+<h1>Save {title.lower()} PDF</h1>
+<div class="controls">
+<a href="{pdf_url}?force_download=1" download>Download file</a>
+<a href="{pdf_url}?inline=1">Open PDF preview</a>
+</div>
+<p>On iPhone, if the PDF opens in Safari, tap <b>Share</b> and choose <b>Save to Files</b>.</p>
+<p><a href="/ui/#/applications/{doc.application_id}?doc={doc.id}">Back to application</a></p>
+</main></body></html>""", headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/documents/{document_id}/pdf", responses={404: {"description": "Not found"},

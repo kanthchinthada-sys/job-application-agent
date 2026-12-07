@@ -126,10 +126,12 @@ def test_a_summary_sentence_that_repeats_a_bullet_or_invents_a_number_is_left_ou
     assert len(left) >= 2
 
 
-def test_too_little_summary_holds_up_so_your_own_summary_is_used():
+def test_too_little_summary_holds_up_so_job_ranked_profile_evidence_is_used():
     llm = FakeCloud(summary=[{"text": "Expert in everything with 30 years at 12 companies.", "record_ids": ["CH01"]}])
     resume, review = _resume(llm)
-    assert resume.summary_source == "profile_reordered" and "30 years" not in resume.summary
+    assert resume.summary_source == "profile_evidence" and "30 years" not in resume.summary
+    assert resume.summary != with_bank().summary
+    assert "SUMMARY FOR THIS POSTING" in llm.calls[0]["user"]
 
 
 def test_core_skills_in_the_postings_terms_keep_only_what_your_profile_backs():
@@ -283,3 +285,21 @@ def test_deduplication_spans_employers_projects_achievements_and_summary():
     assert not resume.achievements
     assert list(printed_bullets(resume)).count(first) == 1
     assert same_accomplishment(first, second) and not same_accomplishment(first, distinct)
+
+
+def test_summary_uses_direct_employment_proof_even_when_the_record_was_not_picked_for_bullets():
+    from app import selection
+    from app.schemas import BankRecord
+
+    profile = with_bank()
+    prototype = BankRecord(id="AB01", owner=profile.experience[1].company, owner_kind="experience", status="verified",
+                           text="Built a reconciliation prototype that turned mapping rules into executable validation checks.")
+    profile.experience_bank.append(prototype)
+    posting = SDET_JOB.model_copy(update={"title": "Forward Deployed Engineer", "description": "Required skills:\n- Prototyping",
+                                         "required_skills": ["Prototyping"], "preferred_skills": []})
+    plan = selection.plan(profile, posting)
+    anchors = resume_writer.summary_evidence(profile, posting, plan, [])
+    assert any(record.id == prototype.id for _, record in anchors)
+    prompt = resume_writer.build_prompt(profile, posting, plan, [], [], anchors)
+    assert prototype.text in prompt and "Cite AB01" in prompt
+    assert resume_writer._years_and_identity(profile) not in prompt

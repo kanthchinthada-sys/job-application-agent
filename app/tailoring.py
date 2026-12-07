@@ -1863,17 +1863,22 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
             reserve = [s for s in reserve if not project_records.intersection(writer["sentence_records"].get(s, []))]
         if len(written) >= 3:
             summary, summary_notes = resume_writer.fit_summary(written, reserve, summary_lines,
-                                                               SUMMARY_MIN_LINES, SUMMARY_MAX_LINES)
+                                                               SUMMARY_MIN_LINES, SUMMARY_MAX_LINES, job=job)
             source, moved = "ai_written", []
             # where each printed summary sentence comes from (record IDs, for you only)
             for sentence, ids in writer["sentence_records"].items():
                 if sentence in summary:
                     summary_checks.append({"item": "AI writing", "sentence": sentence, "decision": "kept",
                                            "records": [{"id": i} for i in ids], "unsupported": [], "style": []})
-        else:                          # too little of the AI's summary held up: your own summary, reordered
-            summary, source, moved = reorder_summary(profile.summary or "", job), "profile_reordered", []
-            summary_notes = ["The AI's summary did not hold up against your records, so your own summary is used, "
-                             "reordered for this job."]
+        else:
+            # Keep the fallback tied to this job's evidence without another provider call.
+            summary, summary_notes = compose_summary(llm, profile, job, selection, answers={}, plan=plan,
+                                                     checks=summary_checks)
+            if summary:
+                source, moved = "profile_evidence", []
+            else:
+                summary, source, moved = reorder_summary(profile.summary or "", job), "profile_reordered", []
+            summary_notes.insert(0, "The summary uses verified evidence selected for this posting where the AI draft needed revision.")
     elif exact_lines and EXACT_SUMMARY and plan is not None:
         summary, moved = exact_summary(profile, job, plan, roles)
         source = "bank_exact"

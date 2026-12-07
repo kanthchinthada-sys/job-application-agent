@@ -1,6 +1,8 @@
 import { Component, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
+import { copyText } from '../clipboard';
+
 import { Api, ApiError } from '../api';
 import { Invite } from '../models';
 import { Msg, MsgBox } from '../ui';
@@ -78,6 +80,7 @@ export class InvitesPanel implements OnInit {
   }
 
   async copy(text: string) {
-    try { await navigator.clipboard.writeText(text); this.copied.set(true); } catch { /* the link is on screen */ }
+    try { await copyText(text); this.copied.set(true); }
+    catch { this.msg.set({ kind: 'bad', text: 'Could not copy. Touch and hold the invite link to copy it.' }); }
   }
 }

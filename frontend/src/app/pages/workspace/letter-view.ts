@@ -1,6 +1,8 @@
 import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
+import { copyText } from '../../clipboard';
+
 import { Api, ApiError } from '../../api';
 import { Doc } from '../../models';
 import { Msg, MsgBox } from '../../ui';
@@ -147,7 +149,11 @@ export class LetterView {
   }
 
   async copy() {
-    await navigator.clipboard?.writeText(this.editing() ? this.text : this.doc().content);
-    this.msg.set({ kind: 'ok', text: 'Cover letter copied.' });
+    try {
+      await copyText(this.editing() ? this.text : this.doc().content);
+      this.msg.set({ kind: 'ok', text: 'Cover letter copied.' });
+    } catch {
+      this.msg.set({ kind: 'bad', text: 'Could not copy. Select the text or use Download .txt.' });
+    }
   }
 }

@@ -51,7 +51,7 @@ import { Doc, EvidencePreview, ResumePdfCheck, TechnicalCoverage, TechnicalRequi
                 @if (row.source && row.source !== row.keyword) {
                   <div class="small muted">{{ row.source }}</div>
                 }
-                @if (row.evidence && row.placement !== 'verified') { <div class="small muted">{{ row.evidence }}</div> }
+                @if (row.evidence && (row.placement !== 'verified' || !row.options.length)) { <div class="small muted">{{ row.evidence }}</div> }
                 @if (row.options[0]; as option) {
                   <button type="button" class="secondary tight" [disabled]="saving()"
                           (click)="preview(row.keyword, option.record_id)">Use verified evidence</button>
@@ -145,7 +145,7 @@ export class ResumeCoverage {
     .filter(row => ['bullet', 'skills', 'mention'].includes(row.placement))]);
   protected readonly labels: Record<TechnicalRequirement['placement'], string> = {
     bullet: 'In a work or project bullet', skills: 'Listed as a skill', mention: 'Mentioned elsewhere on the résumé',
-    verified: 'Verified example available', profile: 'In your profile', transferable: 'Related experience', gap: 'No supporting evidence found',
+    verified: 'Verified in your Experience Bank', profile: 'In your profile', transferable: 'Related experience', gap: 'No supporting evidence found',
   };
 
   constructor() {

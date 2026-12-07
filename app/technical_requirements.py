@@ -43,6 +43,7 @@ _PRACTICE_WORDING = {
         r"\b(?:develop\w*|built|build\w*|design\w*|maintain\w*|extend\w*)\b[^.;]{0,90}"
         r"\b(?:reusable|shared)\b[^.;]{0,50}\b(?:automated test(?:ing)? components|test utilities|"
         r"automation components|page object components|test harness(?:es)?)\b", re.I),
+    "prototyping": re.compile(r"\b(?:prototyp(?:e[sd]?|ing)|proofs?[ -]of[ -]concept)\b", re.I),
     "model training": re.compile(r"\btrain(?:ed|ing|s)?\b.{0,40}\b(?:ml|machine learning) models?\b", re.I),
     "data pipelines": re.compile(r"\bpipelines?\b.{0,45}\bdatasets?\b", re.I),
     "system design": re.compile(r"\bdesign(?:ed|ing|s)?\b[^.;]{0,45}\b(?:application|system|service) architecture\b", re.I),

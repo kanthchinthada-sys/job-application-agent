@@ -131,21 +131,43 @@ def server(tmp_path, fake_llm_e2e):
 
 
 @pytest.fixture(scope="session")
-def browser():
-    with playwright_sync.sync_playwright() as p:
-        # PLAYWRIGHT_CHROMIUM_EXECUTABLE lets CI or a sandbox use an existing Chrome.
-        exe = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
-        headed = os.environ.get("HEADED") == "1"
-        options = {"headless": not headed, "slow_mo": 350 if headed else 0}
-        b = p.chromium.launch(executable_path=exe, **options) if exe else p.chromium.launch(**options)
-        yield b
-        b.close()
+def playwright():
+    with playwright_sync.sync_playwright() as runner:
+        yield runner
+
+
+@pytest.fixture(scope="session")
+def browser(playwright):
+    # PLAYWRIGHT_CHROMIUM_EXECUTABLE lets CI or a sandbox use an existing Chrome.
+    engine_name = os.environ.get("E2E_BROWSER", "chromium")
+    exe = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE") if engine_name == "chromium" else None
+    headed = os.environ.get("HEADED") == "1"
+    options = {"headless": not headed, "slow_mo": 350 if headed else 0}
+    engine = getattr(playwright, engine_name)
+    b = engine.launch(executable_path=exe, **options) if exe else engine.launch(**options)
+    yield b
+    b.close()
 
 
 @pytest.fixture
-def page(browser, server):
-    context = browser.new_context(viewport={"width": 1280, "height": 1000}, base_url=server)
+def browser_page(browser, server, playwright):
+    device = os.environ.get("E2E_DEVICE")
+    if device:
+        options = {k: v for k, v in playwright.devices[device].items() if k != "default_browser_type"}
+    else:
+        options = {"viewport": {"width": 1280, "height": 1000}}
+    context = browser.new_context(base_url=server, **options)
     page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))   # any JavaScript error fails the test
+    yield page
+    context.close()
+    assert errors == [], f"JavaScript errors on the page: {errors}"
+
+
+@pytest.fixture
+def page(browser_page):
+    page = browser_page
     # A visible (HEADED=1) Chrome window first loads about:blank; if that lands after our first navigation it
     # interrupts it. Load the app once here, retrying if the start-up blank page gets in the way.
     page.wait_for_load_state()
@@ -157,8 +179,4 @@ def page(browser, server):
             if "interrupted by another navigation" not in str(exc) or attempt == 2:
                 raise
             page.wait_for_load_state()
-    errors = []
-    page.on("pageerror", lambda e: errors.append(str(e)))   # any JavaScript error fails the test
-    yield page
-    context.close()
-    assert errors == [], f"JavaScript errors on the page: {errors}"
+    return page

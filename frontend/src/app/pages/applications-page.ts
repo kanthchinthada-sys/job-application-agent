@@ -39,7 +39,7 @@ export const STATUS_ORDER = ['preparing', 'ready_for_review', 'submitted_confirm
       <div class="toolbar">
         <div><label for="a-search">Search by job title or company</label>
           <input id="a-search" type="search" [(ngModel)]="state.search" placeholder="e.g. Acme or QA Lead"></div>
-        <div style="flex:0 1 220px"><label for="a-status">Status</label>
+        <div class="status-filter"><label for="a-status">Status</label>
           <select id="a-status" [(ngModel)]="state.status">
             <option value="">All statuses</option>
             @for (s of statuses(); track s) { <option [value]="s">{{ pretty(s) }}</option> }
@@ -54,15 +54,15 @@ export const STATUS_ORDER = ['preparing', 'ready_for_review', 'submitted_confirm
         <div class="empty">No application matches “{{ state.search() }}”{{ state.status() ? ' with status ' + pretty(state.status()) : '' }}.</div>
       } @else {
         <div class="table-wrap">
-        <table data-testid="applications-table">
-          <thead><tr><th>Job</th><th>Company</th><th>Status</th><th class="hide-narrow">Documents</th>
-            <th class="hide-narrow">Last activity</th><th></th></tr></thead>
-          <tbody>
+        <table class="mobile-list" role="table" data-testid="applications-table">
+          <thead role="rowgroup"><tr role="row"><th role="columnheader">Job</th><th role="columnheader">Company</th><th role="columnheader">Status</th><th role="columnheader" class="hide-narrow">Documents</th>
+            <th role="columnheader" class="hide-narrow">Last activity</th><th role="columnheader"></th></tr></thead>
+          <tbody role="rowgroup">
             @for (a of shown(); track a.id) {
-              <tr>
-                <td><b>{{ a.job_title }}</b></td>
-                <td>{{ a.company }}</td>
-                <td>
+              <tr role="row">
+                <td role="cell"><b>{{ a.job_title }}</b></td>
+                <td role="cell">{{ a.company }}</td>
+                <td role="cell">
                   @if (a.duplicate_of_submitted_id; as submittedId) {
                     <a [routerLink]="['/applications', submittedId]">Duplicate of submitted application</a>
                   } @else {
@@ -70,12 +70,12 @@ export const STATUS_ORDER = ['preparing', 'ready_for_review', 'submitted_confirm
                           [class.warn]="a.status === 'submission_uncertain'">{{ pretty(a.status) }}</span>
                   }
                 </td>
-                <td class="small hide-narrow">
+                <td role="cell" class="small hide-narrow">
                   @for (d of a.documents_ready ?? []; track d) { <span class="badge ok">{{ d === 'resume' ? 'Resume ready' : 'Cover letter ready' }}</span> }
                   @if (!(a.documents_ready ?? []).length) { <span class="muted">No documents yet</span> }
                 </td>
-                <td class="small muted hide-narrow">{{ (a.last_activity ?? a.updated_at) | date: 'MMM d, y, h:mm a' }}</td>
-                <td><button class="secondary tight" type="button" (click)="open(a.id)" [attr.aria-label]="'Open ' + a.job_title + ' at ' + a.company">Open</button></td>
+                <td role="cell" class="small muted hide-narrow">{{ (a.last_activity ?? a.updated_at) | date: 'MMM d, y, h:mm a' }}</td>
+                <td role="cell"><button class="secondary tight" type="button" (click)="open(a.id)" [attr.aria-label]="'Open ' + a.job_title + ' at ' + a.company">Open</button></td>
               </tr>
             }
           </tbody>
@@ -112,9 +112,15 @@ export class ApplicationsPage implements OnInit, OnDestroy {
   });
   protected readonly shown = computed(() => {
     const q = this.state.search().trim().toLowerCase();
+    const compact = (value: string) => value.replace(/[^\p{L}\p{N}]/gu, '');
+    const companyQuery = compact(q);
     const st = this.state.status();
     return (this.apps() ?? [])
-      .filter(a => !q || a.job_title.toLowerCase().includes(q) || a.company.toLowerCase().includes(q))
+      .filter(a => {
+        const company = a.company.toLowerCase();
+        return !q || a.job_title.toLowerCase().includes(q) || company.includes(q) ||
+          (companyQuery.length >= 2 && compact(company).includes(companyQuery));
+      })
       .filter(a => !st || a.status === st)
       .sort((a, b) => String(b.last_activity ?? b.updated_at ?? '').localeCompare(String(a.last_activity ?? a.updated_at ?? '')));
   });

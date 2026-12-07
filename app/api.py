@@ -163,6 +163,11 @@ def create_app(db_path: Path | None = None, llm: LLMClient | None = None, fetch=
         def ui_root():
             return RedirectResponse("/ui/", status_code=307)
 
+        @app.get("/ui/", include_in_schema=False)
+        def ui_index():
+            # A reopened app should always check for the shell that references the current build.
+            return FileResponse(ui_dir / "index.html", headers={"Cache-Control": "no-cache"})
+
         app.mount("/ui", StaticFiles(directory=ui_dir, html=True), name="ui")
     app.state.ui_available = (ui_dir / "index.html").exists()
 

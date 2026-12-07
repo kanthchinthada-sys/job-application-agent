@@ -127,24 +127,24 @@ import { Msg, MsgBox } from '../ui';
             <label>Order <select [(ngModel)]="order"><option value="recent">Newest</option><option value="fit">Technical overlap</option></select></label>
             <label><input type="checkbox" [(ngModel)]="newOnly"> Only new since last saved search</label>
           </div>
-          <table>
-            <thead><tr><th>Job</th><th>Where</th><th>Posted</th><th>Source</th><th></th></tr></thead>
-            <tbody>
+          <table class="mobile-list" role="table">
+            <thead role="rowgroup"><tr role="row"><th role="columnheader">Job</th><th role="columnheader">Where</th><th role="columnheader">Posted</th><th role="columnheader">Source</th><th role="columnheader"></th></tr></thead>
+            <tbody role="rowgroup">
               @for (j of visibleJobs(); track j.url) {
-                <tr>
-                  <td><b><a [href]="j.url" target="_blank" rel="noopener">{{ j.title }}</a></b><br>
+                <tr role="row">
+                  <td role="cell"><b><a [href]="j.url" target="_blank" rel="noopener">{{ j.title }}</a></b><br>
                     <span class="muted small">{{ j.company }}</span>
                     @if (j.new_since_last_run) { <span class="label">New</span> }
                     @if (j.title_match === 'partial') { <span class="label">Related title</span> }
                     @if (j.salary_text) { <div class="small">{{ j.salary_text }}</div> }
                     @if (j.technical_matches?.length) { <div class="small good">Evidence: {{ j.technical_matches!.slice(0, 5).join(', ') }}</div> }
                     @if (j.technical_gaps?.length) { <div class="small warn-text">Review: {{ j.technical_gaps!.slice(0, 5).join(', ') }}</div> }</td>
-                  <td class="small">{{ j.where }} @if (j.workplace && !j.where.toLowerCase().includes(j.workplace)) { · {{ j.workplace }} }</td>
-                  <td class="small">{{ j.posted || '—' }}</td>
-                  <td class="small muted">
+                  <td role="cell" class="small">{{ j.where }} @if (j.workplace && !j.where.toLowerCase().includes(j.workplace)) { · {{ j.workplace }} }</td>
+                  <td role="cell" class="small">{{ j.posted || '—' }}</td>
+                  <td role="cell" class="small muted">
                     @if (j.credit_url) { via <a [href]="j.credit_url" target="_blank" rel="noopener">{{ j.source }}</a> }
                     @else { {{ j.source }} }</td>
-                  <td>
+                  <td role="cell">
                     @let row = state.rows()[j.url];
                     <div class="actions">
                       @if (row?.applicationId; as id) {
@@ -163,7 +163,7 @@ import { Msg, MsgBox } from '../ui';
                     }
                   </td>
                 </tr>
-              } @empty { <tr><td colspan="5">No newly found jobs in this saved search run.</td></tr> }
+              } @empty { <tr role="row"><td role="cell" colspan="5">No newly found jobs in this saved search run.</td></tr> }
             </tbody>
           </table>
         } @else {

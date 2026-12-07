@@ -29,6 +29,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from app import database
+from app.auth import login_redirect
 from app.observability import logger
 
 COOKIE = "job_agent_session"
@@ -530,7 +531,7 @@ def install_accounts(app: FastAPI, store: AccountStore) -> None:
         if user is None:
             if request.method == "GET" and (path in ("/", "/ui", "/ui/") or
                                             "text/html" in request.headers.get("accept", "")):
-                return RedirectResponse("/login", status_code=303)
+                return login_redirect(path)
             return JSONResponse(status_code=401, content={"detail": "Sign in first."})
         request.state.user = user
         request.state.db_path = store.db_path(user)

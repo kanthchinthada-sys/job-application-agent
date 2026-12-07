@@ -19,22 +19,22 @@ import { Msg } from '../ui';
           2. <a routerLink="/find">Find jobs</a> by title, country and date, or <a routerLink="/add">add a job</a> you found.</div>
       } @else {
         <div class="table-wrap">
-        <table data-testid="saved-jobs">
-          <thead><tr><th>Job</th><th class="hide-narrow">Location</th><th>Application</th><th></th></tr></thead>
-          <tbody>
+        <table class="mobile-list" role="table" data-testid="saved-jobs">
+          <thead role="rowgroup"><tr role="row"><th role="columnheader">Job</th><th role="columnheader" class="hide-narrow">Location</th><th role="columnheader">Application</th><th role="columnheader"></th></tr></thead>
+          <tbody role="rowgroup">
             @for (j of jobs(); track j.id) {
-              <tr>
-                <td><b>{{ j.title }}</b><br><span class="muted">{{ j.company }}</span>
+              <tr role="row">
+                <td role="cell"><b>{{ j.title }}</b><br><span class="muted">{{ j.company }}</span>
                   @if (j.source_url) { · <a [href]="j.source_url" target="_blank" rel="noopener" class="small">posting ↗</a> }
                 </td>
-                <td class="hide-narrow">{{ j.location || '—' }}</td>
-                <td>
+                <td role="cell" class="hide-narrow">{{ j.location || '—' }}</td>
+                <td role="cell">
                   @if (appsByJob()[j.id]; as a) {
                     <span class="badge">{{ pretty(a.status) }}</span>
                     @for (d of a.documents_ready ?? []; track d) { <span class="badge ok">{{ d === 'resume' ? 'Resume' : 'Letter' }} ready</span> }
                   } @else { <span class="muted small">Not started</span> }
                 </td>
-                <td>
+                <td role="cell">
                   <div class="actions">
                   @if (appsByJob()[j.id]; as a) {
                     <button class="secondary tight" type="button" (click)="openApp(a.id)">Open application</button>

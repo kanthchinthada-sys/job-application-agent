@@ -15,7 +15,7 @@ import { Msg, MsgBox } from '../ui';
         for the same employer and role. The app checks every five minutes while it is running.</p>
 
       @if (!isLoopback) {
-        <p class="hint">Open the app at <code>http://127.0.0.1</code> to manage the Gmail connection.</p>
+        <p class="hint">To manage Gmail sync, open the local app on your computer.</p>
       } @else if (connection(); as gmail) {
         @if (!gmail.configured) {
           <p class="hint">Add a Google Desktop OAuth client file at <code>data/gmail-client.json</code>.

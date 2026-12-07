@@ -241,9 +241,11 @@ export interface GapSuggestion {
   skill: string; requirement: string; owner_hint: string | null; example: string;
   draft_owner?: string | null; draft_text?: string | null; draft_note?: string | null;
   draft_is_related?: boolean;
+  draft_reused_id?: string | null;
   record_id?: string | null;
   review_text?: string | null;
   superseded_texts?: string[];
+  already_covered?: boolean;
 }
 
 export interface VerifiedGapEvidence { keyword: string; options: VerifiedEvidence[]; }

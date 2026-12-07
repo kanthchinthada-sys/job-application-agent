@@ -6,6 +6,7 @@ import { Api, ApiError } from '../../api';
 import { Doc } from '../../models';
 import { Msg, MsgBox } from '../../ui';
 import { PdfDownload } from '../pdf-download';
+import { copyText } from '../../clipboard';
 import { ResumeCard } from '../resume-card';
 import { ResumeCoverage } from './resume-coverage';
 
@@ -174,8 +175,7 @@ export class ResumeView {
 
   async copy() {
     try {
-      const res = await fetch(`/documents/${this.doc().id}/download`, { credentials: 'same-origin' });
-      await navigator.clipboard?.writeText(await res.text());
+      await copyText(this.api.documentText(this.doc().id));
       this.msg.set({ kind: 'ok', text: 'Resume text copied.' });
     } catch {
       this.msg.set({ kind: 'bad', text: 'Could not copy. Use Download .txt instead.' });

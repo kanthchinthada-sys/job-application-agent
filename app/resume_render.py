@@ -33,6 +33,18 @@ def project_points(project: dict) -> list[str]:
     return project.get("highlights") or _sentences(project.get("description", ""))
 
 
+
+_BROWSER_TOOLBAR_CSS = """
+  .toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; font:14px/1.4 system-ui,sans-serif;
+             background:#eef2ff; padding:8px 12px; border-radius:8px; margin-bottom:16px; }
+  .toolbar a { color:#2457c5; }
+  .toolbar :is(a, button) { display:inline-flex; align-items:center; min-height:44px; }
+  .toolbar button { font:inherit; cursor:pointer; padding:0 8px; }
+  @media screen and (max-width:760px) { body { padding-inline:12px; } }
+  @media print { .toolbar { display:none; } }
+  .embedded .toolbar { display:none; }
+"""
+
 def render(resume: TailoredResume, job_title: str, company: str, download_url: str | None = None) -> str:
     c = resume.contact
     contact = " | ".join(escape(x) for x in [c.get("email"), c.get("phone"), *[_short_link(u) for u in c.get("links", [])]] if x)
@@ -83,6 +95,7 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{escape(resume.name)} - Resume - {escape(company)}</title>
 <style>
 {_page_css("0.42in" if compact else "0.5in", "0.6in")}
@@ -108,10 +121,8 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
   .compact .role {{ margin-bottom: 5px; }}
   h2, .line, .role > div:not(.line) {{ break-after: avoid; page-break-after: avoid; }}  /* headings stay with their text */
   li, p.skill {{ break-inside: avoid; page-break-inside: avoid; }}
-  .toolbar {{ font: 13px -apple-system, sans-serif; background:#eef2ff; color:#2f5bea; padding: 8px 12px;
-              border-radius: 8px; margin-bottom: 16px; }}
-  @media print {{ .toolbar {{ display:none; }} body {{ margin: 0; }} .start-page {{ break-before: page; }} }}
-  .embedded .toolbar {{ display: none; }}
+  {_BROWSER_TOOLBAR_CSS}
+  @media print {{ body {{ margin: 0; }} .start-page {{ break-before: page; }} }}
 </style>
 <script>if (window.self !== window.top) {{   // shown inside the app as a preview: read-only, no toolbar
   document.documentElement.classList.add('embedded');
@@ -120,8 +131,8 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
 }}</script></head>
 <body{' class="compact"' if compact else ''}>
 <div class="toolbar"><a href="/ui/" onclick="if (history.length > 1) {{ history.back(); return false; }}">← Back to the app</a>
-  · Tailored for <b>{escape(job_title)}</b> at <b>{escape(company)}</b>.
-  {actions}</div>
+  <span>Tailored for <b>{escape(job_title)}</b> at <b>{escape(company)}</b>.</span>
+  <span>{actions}</span></div>
 {_sheet(f'''<div class="smart-justify" data-print-width="7.3in" contenteditable="{'false' if download_url else 'true'}" spellcheck="true">
 <h1>{escape(resume.name)}</h1>
 <div class="contact">{contact}</div>
@@ -220,21 +231,27 @@ def _sheet(content: str) -> str:
             f"<script>{SMART_JUSTIFY}</script>")
 
 
-def render_letter(text: str, name: str, contact: dict, job_title: str, company: str) -> str:
+def render_letter(text: str, name: str, contact: dict, job_title: str, company: str,
+                  export_url: str | None = None) -> str:
     """A cover letter page in the same style as the resume (for printing / uploading as PDF)."""
     contact_line = " | ".join(escape(x) for x in [contact.get("email"), contact.get("phone"),
                                                   *[_short_link(u) for u in contact.get("links", [])]] if x)
     paragraphs = "".join(f"<p>{escape(p)}</p>" for p in text.split("\n\n"))
     paragraphs = paragraphs.replace("\n", "<br>")
+    toolbar = (f'<div class="toolbar"><a href="{escape(export_url)}">Save cover letter PDF</a>'
+               '<button type="button" onclick="window.print()">Print</button></div>') if export_url else ""
     return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>{escape(name)} - Cover letter for {escape(job_title)} at {escape(company)}</title>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(name)} - Cover letter for {escape(job_title)} at {escape(company)}</title>
 <style>
 {_page_css("0.8in", "0.8in")}
   body {{ font: 11pt/1.4 "Times New Roman", Times, serif; color:#000; max-width: 6.9in; margin: 24px auto; }}
   h1 {{ font-size: 22pt; margin: 0 0 2px; }} .contact {{ font-size: 10pt; }}
   hr.rule {{ border: 0; border-top: 2.5px solid #000; margin: 4px 0 18px; }}
   p {{ margin: 0 0 10px; text-align: left; }}
+  {_BROWSER_TOOLBAR_CSS}
 </style></head><body>
+{toolbar}
 {_sheet(f'''<div class="smart-justify" data-print-width="6.9in"><h1>{escape(name)}</h1><div class="contact">{contact_line}</div><hr class="rule">
 {paragraphs}</div>''')}
 </body></html>"""

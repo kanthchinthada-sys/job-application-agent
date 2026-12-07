@@ -1,5 +1,6 @@
 import { Component, inject, OnInit, signal } from '@angular/core';
-import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { NavigationEnd, NavigationError, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 
 import { Api } from './api';
 import { GO_TO_LOGIN } from './auth.interceptor';
@@ -30,6 +31,7 @@ export class App implements OnInit {
   protected readonly username = signal<string | null>(null);
   protected readonly signOutShown = signal(false);
   protected readonly navOpen = signal(false);
+  protected readonly failedRoute = signal<string | null>(null);
 
   async ngOnInit() {
     this.api.health().then(h => { if (h.password_protection || h.accounts) this.signOutShown.set(true); }).catch(() => {});
@@ -39,7 +41,24 @@ export class App implements OnInit {
   }
 
   constructor() {
-    try { window.addEventListener('ai-provider-changed', () => this.checkAi()); } catch { /* no window */ }
+    window.addEventListener('ai-provider-changed', () => this.checkAi());
+    // The hash router can strip the query from the address bar while starting up.
+    const initialUrl = performance.getEntriesByType('navigation')[0]?.name || location.href;
+    const updatedAt = Number(new URL(initialUrl).searchParams.get('app-refresh'));
+    inject(Router).events.pipe(takeUntilDestroyed()).subscribe(event => {
+      if (event instanceof NavigationEnd) this.failedRoute.set(null);
+      if (event instanceof NavigationError && /chunkloaderror|dynamically imported module|importing a module script failed/i.test(String(event.error))) {
+        if (navigator.onLine && Date.now() - updatedAt > 30_000) this.reloadApp(event.url);
+        else this.failedRoute.set(event.url);
+      }
+    });
+  }
+
+  protected reloadApp(route: string) {
+    const next = new URL(location.href);
+    next.hash = route;
+    next.searchParams.set('app-refresh', String(Date.now()));
+    location.replace(next);
   }
 
   async checkAi() {

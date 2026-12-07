@@ -52,7 +52,18 @@ describe('PdfDownload', () => {
     http.expectOne('/documents/31/pdf').flush(pdf, { headers });
     await settle(fixture);
     expect(fixture.nativeElement.querySelector('a[download]').getAttribute('href')).toBe('/documents/31/pdf?force_download=1');
+    expect(fixture.nativeElement.querySelector('a[target="_blank"]').getAttribute('href')).toBe('/documents/31/export');
     expect(share).not.toHaveBeenCalled();
+  });
+
+  it('shows server errors and the browser fallback when the PDF could not be made', async () => {
+    const { fixture, http } = render(true);
+    button(fixture, 'Download PDF').click();
+    const error = new Blob([JSON.stringify({ detail: 'This version does not fit two pages.' })], { type: 'application/json' });
+    http.expectOne('/documents/31/pdf').flush(error, { status: 409, statusText: 'Conflict' });
+    await settle(fixture);
+    expect(text(fixture)).toContain('This version does not fit two pages.');
+    expect(text(fixture)).toContain('Open PDF in browser');
   });
 
   it('discards a pending request for a version the user has switched away from', async () => {
