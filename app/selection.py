@@ -355,7 +355,7 @@ def internal_names(profile: Profile) -> dict[str, list[str]]:
 
 def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ()) -> Plan:
     from app import scorecard, technical_requirements
-    from app.resume_duplicates import same_accomplishment
+    from app.resume_duplicates import repeats_point, repeats_recognition, same_accomplishment
 
     fam = scorecard.family(job.title, job.description)
     role_types, role_scores = classify(job)
@@ -365,7 +365,8 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
     def w(qi: int, part: str = "") -> float:
         is_soft = qi in soft or bool(part and SOFT.search(part))
         return WEIGHT.get(reqs[qi].kind, 1.0) * (SOFT_FACTOR if is_soft else 1.0)
-    records = verified(profile)
+    # an award already printed in a role's Recognition line is never a bullet too
+    records = [r for r in verified(profile) if not repeats_recognition(r.text, profile.experience)]
     by_id = {r.id: r for r in records}
     vocab = ev.vocabulary(profile)
     order = {e.company: i for i, e in enumerate(profile.experience)}
@@ -490,6 +491,9 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
     confirmed_order = {rid: i for i, rid in enumerate(confirmed_gap_ids)}
     added = added_record_ids(profile) | set(confirmed_order)
 
+    def same_point(a: BankRecord, b: BankRecord) -> bool:
+        return (repeats_point if a.owner == b.owner else same_accomplishment)(a.text, b.text)
+
     def choose(rid: str) -> None:
         owner = by_id[rid].owner
         chosen.append(rid)
@@ -512,7 +516,7 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
         kept_requests: list[str] = []
         for rid in sorted(requested, key=priority, reverse=True):
             r = by_id[rid]
-            overlap = next((other for other in kept_requests if same_accomplishment(r.text, by_id[other].text)), None)
+            overlap = next((other for other in kept_requests if same_point(r, by_id[other])), None)
             if overlap:
                 duplicates.append(f"{rid} (too close to {overlap})")
             else:
@@ -527,7 +531,7 @@ def plan(profile: Profile, job: JobOut, confirmed_gap_ids: tuple[str, ...] = ())
         w = _words(r.text)
         for cid in chosen:
             c = by_id[cid]
-            if same_accomplishment(r.text, c.text):
+            if same_point(r, c):
                 return cid
             if c.owner != r.owner:
                 continue

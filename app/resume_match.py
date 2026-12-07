@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from app import ats, bank, resume_render, tailoring, technical_requirements
 from app.errors import ConflictError
-from app.resume_duplicates import same_accomplishment
+from app.resume_duplicates import repeats_recognition, same_accomplishment
 from app.schemas import BankRecord, JobOut, Profile
 
 
@@ -81,6 +81,8 @@ def _options(resume, records: list[BankRecord], terms: tuple[str, ...], printed)
     for record in records:
         target = _destination(resume, record)
         if record.caveat or target is None or not _mentions(record.text, terms):
+            continue
+        if repeats_recognition(record.text, resume.experience):
             continue
         if any(same_accomplishment(record.text, option.text) for option in choices):
             continue

@@ -47,7 +47,7 @@ def check_resume(resume, profile, job, priorities: list[dict] | None = None,
                  render=None, recent_ai_ids=(), added_ids: set[str] | None = None) -> dict:
     """Check (and where safe, fix) a tailored resume in place. Returns {problems, fixed, first_third}."""
     from app import bank, core_skills
-    from app.resume_duplicates import same_accomplishment
+    from app.resume_duplicates import repeats_point, repeats_recognition, retells_bullet, same_accomplishment
     from app.resume_render import project_points
 
     added_ids = bank.added_record_ids(profile) | (added_ids or set())
@@ -68,8 +68,18 @@ def check_resume(resume, profile, job, priorities: list[dict] | None = None,
     seen: list[tuple[str, str]] = []
     sources: list[tuple[str, str]] = []
 
+    def already_shown(text, owner, shown_before):
+        def same(where):
+            if owner == "Professional Summary":
+                return retells_bullet
+            return repeats_point if where == owner else same_accomplishment
+        return next((where for prior, where in shown_before if same(where)(text, prior)), None)
+
     def repeated(text, owner):
-        match = next((where for prior, where in seen if same_accomplishment(text, prior)), None)
+        if repeats_recognition(text, resume.experience):
+            fixed.append(f'Removed an award from {owner} (already in the Recognition line): "{text[:70]}"')
+            return True
+        match = already_shown(text, owner, seen)
         if match is not None:
             fixed.append(f'Removed repeated work from {owner} (already shown in {match}): "{text[:70]}"')
             return True
@@ -90,7 +100,7 @@ def check_resume(resume, profile, job, priorities: list[dict] | None = None,
             if _unfinished(text):
                 problems.append(f'Unfinished bullet at {role.company}: "{text}"')
             original = b.original.strip()
-            match = next((where for prior, where in sources if same_accomplishment(original, prior)), None)
+            match = already_shown(original, role.company, sources)
             if match is not None:
                 fixed.append(f'Removed repeated evidence from {role.company} (already shown in {match}): "{text[:70]}"')
                 continue

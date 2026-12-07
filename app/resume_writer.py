@@ -247,12 +247,14 @@ def _bullet_problems(text: str, support: list[str], profile: Profile, job: JobOu
 
 
 def _summary_problems(text: str, support: list[str], profile: Profile, job: JobOut, printed: list[str]) -> list[str]:
+    from app.resume_duplicates import retells_bullet
+
     problems = [f"{p['kind']}: {p['detail']}" for p in
                 claims.check(text, support, profile, job, context=[profile.summary or ""])]
     if re.match(r"^I\b", text):
         problems.append("starts with I")
-    if _copies(text, printed, share=0.7):
-        problems.append("repeats an experience bullet word for word")
+    if _copies(text, printed, share=0.7) or any(retells_bullet(text, o) for o in printed if o):
+        problems.append("repeats an experience bullet; say something the bullets do not")
     if any(f.pattern in {"stock opener", "hype"} for f in humanizer.find_ai_patterns(text)):
         problems.append("generic wording")
     if len(text.split()) < 8 or not text.rstrip().endswith((".", "!", "?")):

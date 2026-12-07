@@ -4,6 +4,8 @@ names and records are FICTIONAL."""
 import json
 import re
 
+import pytest
+
 from app import resume_writer, tailoring
 from app.llm import LLMOutputError
 from app.resume_render import render
@@ -303,3 +305,81 @@ def test_summary_uses_direct_employment_proof_even_when_the_record_was_not_picke
     prompt = resume_writer.build_prompt(profile, posting, plan, [], [], anchors)
     assert prototype.text in prompt and "Cite AB01" in prompt
     assert resume_writer._years_and_identity(profile) not in prompt
+
+
+@pytest.mark.parametrize("line, repeat", [
+    ("Earned Northbank’s Beacon Award in Q1 2024 and Circle of Excellence Award for FY2024.", True),
+    ("Received the Beacon Award.", True),
+    ("Beacon Award, Q1 2024.", True),
+    ("Earned the Beacon Award and the Innovation Star Award.", False),
+    ("Earned stakeholder trust by improving engineering excellence across releases.", False),
+    ("Tested the Beacon Award nomination portal with Playwright, covering voting, permissions and exports.", False),
+])
+def test_an_award_in_the_recognition_line_is_not_also_a_point(line, repeat):
+    from types import SimpleNamespace
+    from app.resume_duplicates import repeats_recognition
+
+    role = SimpleNamespace(company="Northbank", recognition="Northbank Beacon Award, Q1 2024; Circle of Excellence Award, FY2024.")
+    assert repeats_recognition(line, [role]) is repeat
+    assert not repeats_recognition(line, [SimpleNamespace(company="Northbank", recognition=None)])
+
+
+def test_recognition_awards_are_neither_selected_nor_printed_as_points():
+    from app import final_check, selection
+    from app.errors import ConflictError
+    from app.resume_duplicates import ensure_distinct
+    from app.tailoring import Bullet
+
+    award = "Earned the Beacon Award in Q1 2024 for engineering excellence."
+    profile = with_bank()
+    role = profile.experience[0]
+    role.recognition = "Beacon Award, Q1 2024."
+    record = next(r for r in profile.experience_bank if r.owner == role.company)
+    profile.experience_bank.append(record.model_copy(update={"id": "AW01", "text": award}))
+    job = SDET_JOB.model_copy(update={"description": SDET_JOB.description + "\nRequired: engineering excellence."})
+    for confirmed in ((), ("AW01",)):
+        chosen = selection.plan(profile, job, confirmed)
+        assert "AW01" not in [rid for ids in chosen.selected.values() for rid in ids]
+
+    resume, _ = _resume(FakeCloud())
+    resume.experience[0].recognition = role.recognition
+    resume.experience[0].bullets.append(Bullet(text=award, original=award, changed=False))
+    with pytest.raises(ConflictError, match="Recognition"):
+        ensure_distinct(resume)
+    final_check.check_resume(resume, profile, job)
+    assert award not in [b.text for b in resume.experience[0].bullets]
+    ensure_distinct(resume)
+
+
+def test_the_same_work_reworded_is_printed_once_per_employer():
+    from app import final_check
+    from app.resume_duplicates import repeats_point
+    from app.tailoring import Bullet
+
+    first = ("Investigated failed nightly runs for the billing platform, correlating API responses, application logs, "
+             "and pod events to separate product defects from environment problems.")
+    reworded = ("Supported incident management for billing services by investigating nightly failures through API "
+                "responses, application logs, and pod events to separate product defects from environment issues.")
+    distinct = "Automated mobile regression checks with Appium and Java and maintained UFT coverage."
+    other = "Automated repeatable web regression checks using Selenium WebDriver, Java, and TestNG."
+    assert repeats_point(first, reworded) and not repeats_point(distinct, other)
+
+    resume, _ = _resume(FakeCloud())
+    resume.experience[0].bullets = [Bullet(text=t, original=t, changed=False) for t in (first, reworded, distinct, other)]
+    final_check.check_resume(resume, with_bank(), SDET_JOB)
+    assert {b.text for b in resume.experience[0].bullets} == {first, distinct, other}
+
+
+def test_the_summary_does_not_retell_a_bullet():
+    from app import final_check
+    from app.tailoring import Bullet
+
+    bullet = "Led risk-based test planning across integration, business acceptance, performance, operability, and deployment-verification activities."
+    retold = "Planned tests by risk across integration, business acceptance, performance, operability, and deployment verification."
+    overview = "Quality engineer with experience in distributed services and release validation."
+    resume, _ = _resume(FakeCloud())
+    resume.experience[0].bullets = [Bullet(text=bullet, original=bullet, changed=False)]
+    resume.summary = f"{overview} {retold}"
+    assert any("repeats" in p for p in resume_writer._summary_problems(retold, [bullet], with_bank(), SDET_JOB, [bullet]))
+    final_check.check_resume(resume, with_bank(), SDET_JOB)
+    assert resume.summary == overview

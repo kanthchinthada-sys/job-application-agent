@@ -1630,7 +1630,7 @@ def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut,
                           added_ids: set[str] | None = None) -> dict:
     from app import core_skills, final_check, linefit
     from app.resume_render import project_points, render
-    from app.resume_duplicates import printed_bullets, same_accomplishment
+    from app.resume_duplicates import printed_bullets, repeats_point, repeats_recognition, same_accomplishment
 
     scores = scores or {}
     floors = layout.strict_role_minimums(profile)
@@ -1652,6 +1652,8 @@ def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut,
             normalized = final_check._norm(text)
             if (not normalized or normalized in originals or record_id in used_ids
                     or bank.is_placeholder(text) or final_check._PLACEHOLDER.search(text)
+                    or repeats_recognition(text, resume.experience)
+                    or any(repeats_point(text, b.text) or repeats_point(text, b.original) for b in role.bullets)
                     or any(same_accomplishment(text, other) for other in (*printed, *summary_sentences))):
                 continue
             text = text if text.endswith((".", "!", "?")) else text + "."
@@ -1703,7 +1705,8 @@ def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut,
     for sentence in reserve:
         key = final_check._norm(sentence)
         if (not key or bank.is_placeholder(sentence) or final_check._PLACEHOLDER.search(sentence)
-                or any(same_accomplishment(sentence, used) for used in (*used_sentences, *printed))):
+                or repeats_recognition(sentence, resume.experience)
+                or any(repeats_point(sentence, used) for used in (*used_sentences, *printed))):
             continue
         sentence = sentence if sentence.endswith((".", "!", "?")) else sentence + "."
         if final_check._unfinished(sentence):
