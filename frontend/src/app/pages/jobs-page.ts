@@ -31,7 +31,7 @@ import { Msg } from '../ui';
                 <td role="cell">
                   @if (appsByJob()[j.id]; as a) {
                     <span class="badge">{{ pretty(a.status) }}</span>
-                    @for (d of a.documents_ready ?? []; track d) { <span class="badge ok">{{ d === 'resume' ? 'Resume' : 'Letter' }} ready</span> }
+                    @for (d of a.documents_ready ?? []; track d) { <span class="badge ok">{{ d === 'resume' ? 'Resume' : d === 'freelance_resume' ? 'Freelance resume' : 'Letter' }} ready</span> }
                   } @else { <span class="muted small">Not started</span> }
                 </td>
                 <td role="cell">

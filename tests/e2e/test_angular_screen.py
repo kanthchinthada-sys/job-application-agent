@@ -69,9 +69,9 @@ def open_workspace(page: Page):
 
 
 def generate(page: Page, which: str):
-    """One document from the Documents tab ("Resume only" / "Cover letter only"), waited for until ready."""
-    page.get_by_role("button", name=which).click()
-    kind = "resume" if which.startswith("Resume") else "cover_letter"
+    """One document from the Documents tab ("Generate resume", "Generate resume for freelance", "Generate cover letter"), waited for until ready."""
+    page.get_by_role("button", name=which, exact=True).click()
+    kind = {"Generate resume": "resume", "Generate resume for freelance": "freelance_resume"}.get(which, "cover_letter")
     expect(page.get_by_test_id(f"status-{kind}")).to_contain_text("Ready", timeout=30_000)
 
 
@@ -157,7 +157,7 @@ def test_cover_letter_draft_and_edit(ui: Page):
     save_profile(ui)
     import_job(ui)
     open_workspace(ui)
-    generate(ui, "Cover letter only")
+    generate(ui, "Generate cover letter")
     ui.get_by_test_id("view-cover_letter").click()
     expect(ui.get_by_test_id("letter-preview")).to_contain_text("Dear Hiring Team")
     ui.get_by_test_id("letter-actions").get_by_role("button", name="Edit").click()
@@ -214,7 +214,7 @@ def test_resume_preview_and_print_page(ui: Page):
     save_profile(ui)
     import_job(ui)
     open_workspace(ui)
-    generate(ui, "Resume only")
+    generate(ui, "Generate resume")
     coverage = ui.get_by_test_id("resume-summary").get_by_test_id("resume-coverage")
     expect(coverage).to_contain_text("Technical keyword coverage")
     expect(coverage).to_contain_text("Required")
@@ -317,7 +317,7 @@ def test_a_gap_you_really_have_can_be_added_and_used(ui: Page):
     open_workspace(ui)                               # (it saves the form, so the change below comes after it)
     job = ui.request.get("/jobs").json()[0]          # the job also asks for a tool the profile doesn't name
     ui.request.patch(f"/jobs/{job['id']}", data={"required_skills": job["required_skills"] + ["TestRail"]})
-    generate(ui, "Resume only")
+    generate(ui, "Generate resume")
     ui.reload()
     expect(ui.get_by_test_id("match-gaps")).to_contain_text("TestRail")
     ui.get_by_test_id("resume-details").locator("summary").first.click()
@@ -340,7 +340,7 @@ def test_auto_apply_panel_submits_the_selected_version_and_refreshes_tracking(ui
     save_profile(ui)
     import_job(ui)
     open_workspace(ui)
-    generate(ui, "Resume only")
+    generate(ui, "Generate resume")
     panel = ui.get_by_test_id("auto-apply")
     panel.locator("summary").first.click()
     expect(panel.get_by_label("Résumé to submit")).to_be_visible()
@@ -362,7 +362,7 @@ def test_verified_evidence_improves_a_version_and_survives_pdf_export(ui: Page, 
     save_profile(ui)
     import_job(ui)
     open_workspace(ui)
-    generate(ui, "Resume only")
+    generate(ui, "Generate resume")
 
     job = ui.request.get("/jobs").json()[0]
     assert ui.request.patch(f"/jobs/{job['id']}", data={"required_skills": ["Cypress"], "preferred_skills": []}).ok
@@ -408,7 +408,7 @@ def test_private_review_shows_with_an_experience_bank_and_never_prints(ui: Page)
                                          "allow_duplicate": True}).json()
     app = ui.request.post("/applications", data={"job_id": job["id"]}).json()
     ui.goto(f"/ui/#/applications/{app['id']}")
-    generate(ui, "Resume only")
+    generate(ui, "Generate resume")
     ui.get_by_test_id("resume-details").locator("summary").first.click()
     review = ui.get_by_test_id("private-review")
     expect(review).to_contain_text("Private review", timeout=10_000)
@@ -482,7 +482,7 @@ def test_prepare_shows_the_score_and_a_gap_suggestion_raises_it_before_and_after
     card.get_by_role("button", name="Undo Gatling").click()
     expect(gaps.get_by_role("button", name="Gatling")).to_be_visible()
 
-    generate(ui, "Resume only")
+    generate(ui, "Generate resume")
     expect(card).to_contain_text("Measured on résumé v1")
     expect(score).to_have_text("50%")
     gaps.get_by_role("button", name="Datadog").click()
@@ -496,3 +496,22 @@ def test_prepare_shows_the_score_and_a_gap_suggestion_raises_it_before_and_after
     expect(card).to_contain_text("Measured on résumé v2")
     content = next(d for d in ui.request.get("/applications/1/documents").json() if d["kind"] == "resume")["content"]
     assert text in content and "Datadog" in content and job["id"]
+
+
+def test_a_freelance_resume_has_no_contact_details_and_stays_out_of_auto_apply(ui: Page):
+    save_profile(ui)
+    import_job(ui)
+    open_workspace(ui)
+    generate(ui, "Generate resume for freelance")
+    expect(ui.get_by_test_id("freelance-note")).to_be_visible()
+    paper = ui.frame_locator("[data-testid=resume-preview]")
+    expect(paper.locator("h1")).to_be_visible()
+    expect(paper.locator(".contact")).to_have_count(0)
+    expect(paper.locator("body")).not_to_contain_text("@")
+    ui.get_by_test_id("auto-apply").locator("summary").first.click()
+    expect(ui.get_by_test_id("auto-apply")).to_contain_text("Generate a tailored résumé to auto-apply.")
+    generate(ui, "Generate resume")                     # both stay available, each with its own versions
+    ui.get_by_test_id("view-resume").click()
+    expect(ui.get_by_test_id("freelance-note")).to_have_count(0)
+    ui.get_by_test_id("view-freelance_resume").click()
+    expect(ui.get_by_test_id("freelance-note")).to_be_visible()

@@ -103,6 +103,16 @@ describe('DocumentsTab', () => {
     http.expectNone(r => r.method === 'POST');
   });
 
+  it('offers a resume and a freelance resume, and asks for only the one you choose', async () => {
+    const { fixture, http } = await tab([]);
+    http.expectOne('/applications/7/prepare').flush(IDLE);
+    await settle(fixture);
+    expect(fixture.nativeElement.querySelector('[data-testid=generate-resume]').textContent).toContain('Generate resume');
+    button(fixture, 'Generate resume for freelance').click();
+    const start = http.expectOne(r => r.url === '/applications/7/prepare' && r.method === 'POST');
+    expect(start.request.body).toEqual({ steps: ['freelance_resume'] });
+  });
+
   it('a failed document can be retried alone, and the other one stays ready', async () => {
     const { fixture, http } = await tab([LETTER_AI]);
     http.expectOne('/applications/7/prepare').flush({ ...IDLE, state: 'failed', done_steps: ['cover_letter'],

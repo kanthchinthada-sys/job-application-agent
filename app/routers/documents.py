@@ -8,7 +8,7 @@ from app.dependencies import llm as account_llm
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from app import (bank, drafting, layout, match_view, repository, resume_looks, resume_match, resume_pdf_review, resume_render, selection,
+from app import (bank, drafting, freelance, layout, match_view, repository, resume_looks, resume_match, resume_pdf_review, resume_render, selection,
                  tailoring)
 from app.errors import ConflictError, NotFoundError
 from app.dependencies import get_connection
@@ -51,12 +51,15 @@ def _make_draft(conn, llm, application_id: int, kind: str, question: str = "", p
     app = repository.get_application(conn, application_id)
     job = job or repository.get_job(conn, app.job_id)
     profile = repository.get_profile(conn)
-    if kind == "resume":
+    if kind in freelance.RESUME_KINDS:
+        if kind == freelance.KIND:
+            profile = freelance.profile_without_contact(profile)
+            plan = None                       # made from the full profile
         from app import gap_review
 
         approved = gap_review.approved_record_ids(conn, job.id)
         coverage_ids: tuple[str, ...] = ()
-        latest = next((doc for doc in repository.list_documents(conn, application_id) if doc.kind == "resume"), None)
+        latest = next((doc for doc in repository.list_documents(conn, application_id) if doc.kind == kind), None)
         if latest:
             try:
                 previous = tailoring.TailoredResume.model_validate_json(latest.content)
@@ -72,7 +75,11 @@ def _make_draft(conn, llm, application_id: int, kind: str, question: str = "", p
             plan, coverage_ids = _cover_backed_tools(profile, job, plan, approved, coverage_ids)
         content, review = tailoring.tailor(llm, profile, job, plan=plan, confirmed_gap_ids=approved,
                                            coverage_record_ids=coverage_ids, look=resume_looks.current(conn))
-        return repository.add_document(conn, application_id, "resume", "", content, "ai", llm.model, review)
+        if kind == freelance.KIND:
+            resume = tailoring.TailoredResume.model_validate_json(content)
+            freelance.ensure_no_contact(resume, repository.get_profile(conn))
+            content = resume.model_dump_json()
+        return repository.add_document(conn, application_id, kind, "", content, "ai", llm.model, review)
     text, draft_review = drafting.draft(llm, profile, job, kind, question, plan=plan, legacy=legacy)
     return repository.add_document(conn, application_id, kind, question, text, "ai", llm.model, draft_review.model_dump())
 
@@ -96,7 +103,7 @@ def _cover_backed_tools(profile, job, plan, approved: tuple[str, ...], coverage_
 
 
 class PrepareRequest(BaseModel):
-    steps: list[Literal["resume", "cover_letter"]] | None = None    # default: both
+    steps: list[Literal["resume", "freelance_resume", "cover_letter"]] | None = None    # default: resume and letter
 
 
 @router.post("/applications/{application_id}/prepare", response_model=Preparation, status_code=202,
@@ -137,7 +144,7 @@ def save_edit(document_id: Id, body: DocumentEdit, conn: Conn):
     doc = repository.get_document(conn, document_id)
     content = body.content
     page_fit = None
-    if doc.kind == "resume":
+    if doc.kind in freelance.RESUME_KINDS:
         try:
             resume = tailoring.TailoredResume.model_validate_json(content)
         except ValidationError as exc:
@@ -145,6 +152,9 @@ def save_edit(document_id: Id, body: DocumentEdit, conn: Conn):
         from app.resume_duplicates import ensure_distinct
         ensure_distinct(resume)
         profile = repository.get_profile(conn)
+        if doc.kind == freelance.KIND:
+            freelance.ensure_no_contact(resume, profile)
+            content = resume.model_dump_json()
         if profile.resume_settings.strict_layout:
             app = repository.get_application(conn, doc.application_id)
             page_fit = layout.fit_strict(resume, profile, lambda r: resume_render.render(r, app.job_title, app.company),
@@ -158,7 +168,7 @@ def save_edit(document_id: Id, body: DocumentEdit, conn: Conn):
                                    "user_edit", None, review)
 
 
-_KIND_NAME = {"resume": "Resume", "cover_letter": "Cover letter", "screening_answer": "Screening answer",
+_KIND_NAME = {"resume": "Resume", "freelance_resume": "Freelance resume", "cover_letter": "Cover letter", "screening_answer": "Screening answer",
               "application_plan": "Application plan"}
 
 
@@ -179,7 +189,7 @@ def download(document_id: Id, conn: Conn):
     doc = repository.get_document(conn, document_id)
     app = repository.get_application(conn, doc.application_id)
     text = doc.content
-    if doc.kind == "resume":
+    if doc.kind in freelance.RESUME_KINDS:
         text = tailoring.resume_plain_text(tailoring.TailoredResume.model_validate_json(doc.content))
     name = _re.sub(r"[^A-Za-z0-9]+", "-", f"{_KIND_NAME.get(doc.kind, 'document')}-{app.company}-v{doc.version}")
     return Response(text, media_type="text/plain; charset=utf-8",
@@ -203,7 +213,7 @@ def print_resume(document_id: Id, conn: Conn):
                                                             app.job_title, app.company,
                                                             export_url=f"/documents/{doc.id}/export",
                                                             look=resume_looks.for_letter(conn, app.id)))
-    if doc.kind != "resume":
+    if doc.kind not in freelance.RESUME_KINDS:
         return HTMLResponse(_text_page(doc.content, f"{_KIND_NAME.get(doc.kind, 'Document')} · {app.job_title} at "
                                                     f"{app.company}"))
     resume = tailoring.TailoredResume.model_validate_json(doc.content)
@@ -271,7 +281,7 @@ def pdf(document_id: Id, conn: Conn, inline: bool = False, force_download: bool 
     import re as _re
     doc = repository.get_document(conn, document_id)
     app = repository.get_application(conn, doc.application_id)
-    if doc.kind == "resume":
+    if doc.kind in freelance.RESUME_KINDS:
         resume = tailoring.TailoredResume.model_validate_json(doc.content)
         data = _resume_pdf(resume, repository.get_profile(conn), app.job_title, app.company)
     else:
@@ -289,11 +299,14 @@ def pdf(document_id: Id, conn: Conn, inline: bool = False, force_download: bool 
 
 def _resume_context(conn: sqlite3.Connection, document_id: int):
     doc = repository.get_document(conn, document_id)
-    if doc.kind != "resume":
+    if doc.kind not in freelance.RESUME_KINDS:
         raise ConflictError("Choose a résumé version for a technical coverage review.")
     resume = tailoring.TailoredResume.model_validate_json(doc.content)
     job = repository.get_job(conn, repository.get_application(conn, doc.application_id).job_id)
-    return doc, resume, repository.get_profile(conn), job
+    profile = repository.get_profile(conn)
+    if doc.kind == freelance.KIND:
+        profile = freelance.profile_without_contact(profile)
+    return doc, resume, profile, job
 
 
 @router.get("/documents/{document_id}/technical-coverage", response_model=resume_match.Coverage)
@@ -349,7 +362,9 @@ def verified_evidence(document_id: Id, body: EvidenceEdit, conn: Conn):
         elif pages is not None:
             review["layout"] = {"measured": True, "printed_pages": pages, "estimated_pages": pages,
                                 "max_pages": layout.MAX_PAGES, "fits": pages <= layout.MAX_PAGES}
-        saved = repository.add_document(conn, doc.application_id, "resume", doc.question, content,
+        if doc.kind == freelance.KIND:
+            freelance.ensure_no_contact(resume, repository.get_profile(conn))
+        saved = repository.add_document(conn, doc.application_id, doc.kind, doc.question, content,
                                         "user_edit", None, review, dedupe_key=approval,
                                         resume_record_id=edit.record.id)
     return {"approval": approval, "keyword": body.keyword, "record_id": edit.record.id, "owner": edit.record.owner,
@@ -471,13 +486,15 @@ def edit_section(document_id: Id, body: SectionEdit, conn: Conn):
     job = repository.get_job(conn, application.job_id)
     previous, content, warnings, evidence = document_sections.change(
         doc, body.section, text, profile, job, body.role_index, body.item_index)
+    if doc.kind == freelance.KIND:
+        freelance.ensure_no_contact(tailoring.TailoredResume.model_validate_json(content), profile)
     result = None
     if body.save:
         if previous == text:
             raise ConflictError("Make a change before saving a new version.")
         review = {"method": "section_edit", "edited_from_version": doc.version, "warnings": warnings,
                   "facts_used": [r.id for r in evidence], "section": body.section}
-        if doc.kind == "resume":
+        if doc.kind in freelance.RESUME_KINDS:
             resume = tailoring.TailoredResume.model_validate_json(content)
             from app.resume_duplicates import ensure_distinct
             if body.section in {"bullet", "summary"}:

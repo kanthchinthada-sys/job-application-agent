@@ -9,6 +9,7 @@ import sqlite3
 from pydantic import BaseModel, ValidationError
 
 from app import gap_review, repository, resume_match, technical_requirements
+from app.freelance import RESUME_KINDS
 from app.resume_match import ON_RESUME, Coverage
 from app.tailoring import TailoredResume
 
@@ -54,7 +55,8 @@ def build(conn: sqlite3.Connection, application_id: int) -> MatchView:
     job = repository.get_job(conn, repository.get_application(conn, application_id).job_id)
     profile = repository.get_profile(conn)
     gap_review.ensure(conn, job)
-    latest = next((d for d in repository.list_documents(conn, application_id) if d.kind == "resume"), None)
+    docs = repository.list_documents(conn, application_id)
+    latest = next((d for kind in RESUME_KINDS for d in docs if d.kind == kind), None)    # the freelance one if it is the only one
     try:
         resume = TailoredResume.model_validate_json(latest.content) if latest else None
     except ValidationError:

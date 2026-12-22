@@ -77,7 +77,7 @@ export class SectionEditor {
         key: 'paragraph-' + i, label: 'Paragraph ' + (i + 1), edit: { section: 'paragraph', text, item_index: i },
       }));
     }
-    if (doc.kind !== 'resume') return [];
+    if (doc.kind !== 'resume' && doc.kind !== 'freelance_resume') return [];
     try {
       const r = JSON.parse(doc.content) as {
         summary: string; skill_groups?: { name: string; skills: string[] }[]; skills: string[];

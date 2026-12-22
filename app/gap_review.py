@@ -74,7 +74,8 @@ def _runs_table(conn: sqlite3.Connection) -> None:
 
 def _latest_resume(conn, job_id: int):
     return conn.execute("""SELECT d.id, d.content FROM documents d JOIN applications a ON a.id=d.application_id
-                           WHERE a.job_id=? AND d.kind='resume' ORDER BY d.version DESC LIMIT 1""", (job_id,)).fetchone()
+                           WHERE a.job_id=? AND d.kind IN ('resume', 'freelance_resume')
+                           ORDER BY d.kind='resume' DESC, d.version DESC LIMIT 1""", (job_id,)).fetchone()
 
 
 def _source_key(updated_at, resume) -> str:

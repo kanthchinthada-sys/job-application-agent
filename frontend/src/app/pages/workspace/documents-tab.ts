@@ -15,8 +15,10 @@ import { MatchCard } from './match-card';
 import { ResumeView } from './resume-view';
 import { SectionEditor } from './section-editor';
 
-type Kind = 'resume' | 'cover_letter';
-export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter: 'Cover letter' };
+type Kind = 'resume' | 'freelance_resume' | 'cover_letter';
+export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', freelance_resume: 'Freelance resume', cover_letter: 'Cover letter' };
+const GENERATE_LABEL: Record<Kind, string> = {
+  resume: 'Generate resume', freelance_resume: 'Generate resume for freelance', cover_letter: 'Generate cover letter' };
 
 /** Resume and cover letter first: generate them (with real progress per document), then preview, edit, copy, export.
  *  Opening this tab only reads what is saved: it never calls the model. */
@@ -38,7 +40,7 @@ export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter
     }
 
     <app-match-card [applicationId]="application().id" [refresh]="matchKey()" [working]="starting() || anyRunning()"
-                    (update)="generate(['resume'])" />
+                    (update)="generate([measured()])" />
 
     <div class="card" data-testid="generation">
       @if (loaded() && !hasAny() && !anyRunning()) {
@@ -47,9 +49,11 @@ export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter
         <div class="actions">
           <button class="primary" type="button" data-testid="generate-both" [disabled]="starting()" (click)="generate()">
             Generate resume and cover letter</button>
-          <button class="link-btn small" type="button" [disabled]="starting()" (click)="generate(['resume'])">Resume only</button>
-          <button class="link-btn small" type="button" [disabled]="starting()" (click)="generate(['cover_letter'])">Cover letter only</button>
+          @for (k of kinds; track k) {
+            <button class="secondary" type="button" [attr.data-testid]="'generate-' + k" [disabled]="starting()" (click)="generate([k])">{{ generateLabel[k] }}</button>
+          }
         </div>
+        <p class="hint">The freelance resume has no email, phone number or links, so you can attach it to an Upwork proposal.</p>
       }
       @for (k of kinds; track k) {
         <div class="status-row" [attr.data-testid]="'status-' + k">
@@ -65,7 +69,7 @@ export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter
             @case ('ready') { <span class="badge ok">Ready</span>
               <span class="small muted">v{{ latest(k)!.version }} · {{ latest(k)!.source === 'ai' ? 'AI draft' : 'your edit' }} · {{ latest(k)!.created_at | date: 'MMM d, h:mm a' }}</span> }
             @default { <span class="badge">Not generated</span>
-              @if (hasAny()) { <button class="secondary tight" type="button" [disabled]="starting() || anyRunning()" (click)="generate([k])">Generate {{ label[k].toLowerCase() }}</button> } }
+              @if (hasAny()) { <button class="secondary tight" type="button" [disabled]="starting() || anyRunning()" (click)="generate([k])">{{ generateLabel[k] }}</button> } }
           }
         </div>
       }
@@ -116,9 +120,12 @@ export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter
                       (click)="generate([view()])">Generate a new version</button>
               <span class="small">Your current versions stay available.</span></div>
           }
-          @if (view() === 'resume') {
-            <app-resume-view [doc]="d" [reviewDoc]="reviewFor('resume', d)" [versions]="versionsOf('resume')"
-                             [working]="starting() || anyRunning()" (saved)="afterSave($event)" (regenerate)="generate(['resume'])" />
+          @if (view() !== 'cover_letter') {
+            @if (view() === 'freelance_resume') {
+              <p class="hint" data-testid="freelance-note">No email, phone number or links on this one. Auto-apply never uses it.</p>
+            }
+            <app-resume-view [doc]="d" [reviewDoc]="reviewFor(view(), d)" [versions]="versionsOf(view())"
+                             [working]="starting() || anyRunning()" (saved)="afterSave($event)" (regenerate)="generate([view()])" />
           } @else {
             <app-letter-view [doc]="d" [reviewDoc]="reviewFor('cover_letter', d)"
                              [working]="starting() || anyRunning()" (saved)="afterSave($event)" (regenerate)="generate(['cover_letter'])" />
@@ -166,8 +173,9 @@ export class DocumentsTab {
   readonly docId = input<number | null>(null);
   readonly changed = output<void>();
 
-  protected readonly kinds: Kind[] = ['resume', 'cover_letter'];
+  protected readonly kinds: Kind[] = ['resume', 'freelance_resume', 'cover_letter'];
   protected readonly label = KIND_LABEL;
+  protected readonly generateLabel = GENERATE_LABEL;
   protected readonly docs = signal<Doc[]>([]);
   protected readonly loaded = signal(false);
   protected readonly prep = signal<Preparation | null>(null);
@@ -192,8 +200,11 @@ export class DocumentsTab {
 
   protected readonly anyRunning = computed(() => ['queued', 'running'].includes(this.prep()?.state ?? ''));
   protected readonly hasAny = computed(() => this.kinds.some(k => this.latest(k)));
+  /** The resume the ATS match is measured on: the freelance one only when there is no other. */
+  protected readonly measured = computed<Kind>(() =>
+    !this.latest('resume') && this.latest('freelance_resume') ? 'freelance_resume' : 'resume');
   /** The match is read again when there is a new résumé version or a fuller posting. */
-  protected readonly matchKey = computed(() => `${this.latest('resume')?.id ?? ''}/${this.postingRead()}`);
+  protected readonly matchKey = computed(() => `${this.latest(this.measured())?.id ?? ''}/${this.postingRead()}`);
   protected readonly answers = computed(() => {
     const seen = new Set<string>();
     return this.docs().filter(d => d.kind === 'screening_answer').sort((a, b) => b.version - a.version)
@@ -216,9 +227,10 @@ export class DocumentsTab {
       const docs = this.docs();
       untracked(() => {
         const d = docs.find(x => x.id === docId);
-        if (d && (d.kind === 'resume' || d.kind === 'cover_letter')) {
-          this.view.set(d.kind);
-          this.picked.update(p => ({ ...p, [d.kind]: d.id }));
+        const kind = this.kinds.find(k => k === d?.kind);
+        if (d && kind) {
+          this.view.set(kind);
+          this.picked.update(p => ({ ...p, [kind]: d.id }));
         }
       });
     });
@@ -232,7 +244,7 @@ export class DocumentsTab {
     this.msg.set(null);
     await Promise.all([this.loadDocs(id), this.loadProfileTime(), this.checkExcerpt()]);
     this.loaded.set(true);
-    if (!this.latest('resume') && this.latest('cover_letter')) this.view.set('cover_letter');
+    if (!this.latest(this.view())) this.view.set(this.kinds.find(k => this.latest(k)) ?? 'resume');
     await this.watch(id);
   }
 

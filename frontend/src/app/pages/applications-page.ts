@@ -71,7 +71,7 @@ export const STATUS_ORDER = ['preparing', 'ready_for_review', 'submitted_confirm
                   }
                 </td>
                 <td role="cell" class="small hide-narrow">
-                  @for (d of a.documents_ready ?? []; track d) { <span class="badge ok">{{ d === 'resume' ? 'Resume ready' : 'Cover letter ready' }}</span> }
+                  @for (d of a.documents_ready ?? []; track d) { <span class="badge ok">{{ d === 'resume' ? 'Resume ready' : d === 'freelance_resume' ? 'Freelance resume ready' : 'Cover letter ready' }}</span> }
                   @if (!(a.documents_ready ?? []).length) { <span class="muted">No documents yet</span> }
                 </td>
                 <td role="cell" class="small muted hide-narrow">{{ (a.last_activity ?? a.updated_at) | date: 'MMM d, y, h:mm a' }}</td>

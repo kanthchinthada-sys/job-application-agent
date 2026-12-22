@@ -51,7 +51,7 @@ def update_application(application_id: AppId, patch: ApplicationUpdate, conn: Co
 def activity(application_id: AppId, conn: Conn):
     """Status changes and document versions in date order (oldest first), and your notes. No AI."""
     app = repository.get_application(conn, application_id)
-    names = {"resume": "Resume", "cover_letter": "Cover letter", "screening_answer": "Screening answer",
+    names = {"resume": "Resume", "freelance_resume": "Freelance resume", "cover_letter": "Cover letter", "screening_answer": "Screening answer",
              "application_plan": "Application plan"}
     items = [{"at": e.occurred_at, "type": "status",
               "text": f"Status: {(e.from_status.value + ' → ') if e.from_status else ''}{e.to_status.value}"

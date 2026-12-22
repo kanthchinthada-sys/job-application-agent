@@ -398,7 +398,7 @@ class ApplicationOut(BaseModel):
     interview_at: datetime | None = None
     submitted_resume_id: int | None = None
     submitted_cover_letter_id: int | None = None
-    documents_ready: list[str] = []          # document kinds saved for it ("resume", "cover_letter"), not a status
+    documents_ready: list[str] = []          # document kinds saved for it ("resume", "freelance_resume", "cover_letter"), not a status
     last_activity: datetime | None = None    # latest of: status change, notes, a document version
     duplicate_of_submitted_id: int | None = None
 
@@ -407,8 +407,8 @@ class ApplicationOut(BaseModel):
 # Application materials (versioned documents)
 # ---------------------------------------------------------------------------
 
-DocumentKind = Literal["cover_letter", "screening_answer", "resume", "application_plan"]
-DraftKind = Literal["cover_letter", "screening_answer", "resume"]
+DocumentKind = Literal["cover_letter", "screening_answer", "resume", "freelance_resume", "application_plan"]
+DraftKind = Literal["cover_letter", "screening_answer", "resume", "freelance_resume"]
 
 
 class DraftRequest(StrictModel):
@@ -419,7 +419,7 @@ class DraftRequest(StrictModel):
     def question_rules(self):
         if self.kind == "screening_answer" and not self.question:
             raise ValueError("question is required for a screening_answer")
-        if self.kind in ("cover_letter", "resume") and self.question:
+        if self.kind != "screening_answer" and self.question:
             raise ValueError(f"question must be empty for a {self.kind}")
         return self
 

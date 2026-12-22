@@ -138,7 +138,7 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
   <span>{actions}</span></div>
 {_sheet(f'''<div class="smart-justify" data-print-width="7.3in" contenteditable="{'false' if download_url else 'true'}" spellcheck="true">
 <div class="head"><h1>{escape(resume.name)}</h1>
-<div class="contact">{contact}</div></div>
+{f'<div class="contact">{contact}</div>' if contact else ""}</div>
 <hr class="rule">
 <h2>Professional Summary</h2><p class="resume-summary">{escape(resume.summary)}</p>
 <h2>Core Skills</h2><div class="skills">{skills}</div>

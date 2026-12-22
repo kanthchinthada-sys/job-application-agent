@@ -105,7 +105,7 @@ export interface BoardSearch {
 }
 export interface ExtractedSkills { required_skills: string[]; preferred_skills: string[]; needs_review: string[]; model: string; }
 
-export type DocKind = 'cover_letter' | 'screening_answer' | 'resume' | 'application_plan';
+export type DocKind = 'cover_letter' | 'screening_answer' | 'resume' | 'freelance_resume' | 'application_plan';
 export interface Doc {
   id: number;
   application_id: number;

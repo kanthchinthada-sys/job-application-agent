@@ -22,7 +22,8 @@ from app.errors import NotFoundError
 from app.llm import LLMOutputError, LLMUnavailableError
 
 STEPS = ("resume", "cover_letter")
-LABEL = {"resume": "Tailoring your resume", "cover_letter": "Writing your cover letter"}
+LABEL = {"resume": "Tailoring your resume", "freelance_resume": "Tailoring your freelance resume",
+         "cover_letter": "Writing your cover letter"}
 
 
 class _OneAtATime:
@@ -57,7 +58,7 @@ class _OneAtATime:
 class Preparation(BaseModel):
     application_id: int
     state: str                       # idle | queued | running | done | failed | interrupted (server restarted)
-    step: str | None = None          # resume | cover_letter (while running)
+    step: str | None = None          # resume | freelance_resume | cover_letter (while running)
     message: str = ""
     done_steps: list[str] = []
     failed_steps: dict[str, str] = {}   # step -> why it failed (the other document may still be fine)
@@ -254,13 +255,14 @@ class Preparer:
                     self._set(application_id, step="cover_letter", message=f"{LABEL['cover_letter']}…")
                     letter_done.result()
             if any(k in steps for k in failed):
-                names = {"resume": "resume", "cover_letter": "cover letter"}
+                names = {"resume": "resume", "freelance_resume": "freelance resume", "cover_letter": "cover letter"}
                 ok = " and ".join(names[d] for d in done)
                 self._set(application_id, state="failed", step=None, finished_at=_now(),
                           message=(f"The {ok} {'is' if len(done) == 1 else 'are'} ready; " if done else "")
                           + "; ".join(f"the {names[k]} failed: {v}" for k, v in failed.items() if k in steps))
             else:
-                ready = {("resume",): "The resume is ready.", ("cover_letter",): "The cover letter is ready."}
+                ready = {("resume",): "The resume is ready.", ("freelance_resume",): "The freelance resume is ready.",
+                         ("cover_letter",): "The cover letter is ready."}
                 self._set(application_id, state="done", step=None, finished_at=_now(),
                           message=ready.get(tuple(steps), "Resume and cover letter are ready."))
         except NotFoundError as exc:

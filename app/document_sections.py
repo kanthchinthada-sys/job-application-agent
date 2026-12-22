@@ -4,6 +4,7 @@ import re
 
 from app import bank, claims, drafting, final_check, tailoring
 from app.errors import ConflictError
+from app.freelance import RESUME_KINDS
 
 
 def _paragraphs(content: str) -> list[str]:
@@ -27,7 +28,7 @@ def change(doc, section: str, text: str, profile, job, role_index: int | None, i
         notes += final_check.check_letter(content, profile, job)["problems"]
         return previous, content, notes, []
 
-    if doc.kind != "resume":
+    if doc.kind not in RESUME_KINDS:
         raise ConflictError("This document has no editable section of that type.")
     resume = tailoring.TailoredResume.model_validate_json(doc.content)
     evidence = []

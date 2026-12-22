@@ -104,7 +104,9 @@ If the local AI is not running, the header shows "AI offline" with how to reconn
   experience. A suggestion stays out of your experience bank until you add it, and adding it doesn't write a résumé:
   create or update the résumé when you're done, and the score is measured on the new version.
   Previewing a saved document and checking its generation progress use saved data.
-  **Resume only** and **Cover letter only** let you generate a single document. Expand **AI usage for this run**
+  **Generate resume** and **Generate cover letter** make a single document. **Generate resume for freelance** makes a
+  separate résumé with no email, phone number, address or links, for proposals on sites such as Upwork. It keeps its
+  own versions, and Auto-apply and the manual checklist never use it. Expand **AI usage for this run**
   to see provider-reported tokens and the number of model calls. Claude uses shorter prompts, smaller output
   limits on focused edits, and a five-minute cache for repeated résumé instructions where the model supports it.
   Cached reads are discounted. The first cache write costs more than ordinary input, so the savings depend on reuse.
