@@ -19,7 +19,7 @@ class ConfirmGap(StrictModel):
     owner: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=600)]
     confirmed: Literal[True]
-    related: bool = False
+    generate: bool = True      # false: only save it; you create the résumé when you're done with the gaps
 
 
 @router.get("/experience-gaps")
@@ -41,23 +41,16 @@ def list_verified_examples(job_id: int, conn: Conn):
 
 @router.post("/experience-gaps/{suggestion_id}/draft")
 def draft_gap(suggestion_id: int, request: Request, conn: Conn, again: bool = False, owner: str | None = None):
-    """Draft a gap bullet. Conditional suggestions are saved to the bank as unverified review records."""
+    """Suggest a bullet for a gap. It stays a suggestion, outside the bank, until you confirm it."""
     from app.dependencies import llm as account_llm
     return gap_review.draft(conn, account_llm(request), suggestion_id, again, owner=owner)
 
 
-@router.post("/experience-gaps/{suggestion_id}/bank-review")
-def save_for_review(suggestion_id: int, request: Request, conn: Conn):
-    from app.dependencies import llm as account_llm
-
-    return gap_review.stage_review(conn, suggestion_id, account_llm(request))
-
-
 @router.post("/experience-gaps/{suggestion_id}/confirm")
 def confirm_gap(suggestion_id: int, body: ConfirmGap, request: Request, conn: Conn):
-    record_id, application_id = gap_review.confirm(conn, suggestion_id, body.owner, body.text, use_related=body.related)
+    record_id, application_id = gap_review.confirm(conn, suggestion_id, body.owner, body.text, refresh=body.generate)
     return {"record_id": record_id, "application_id": application_id,
-            "preparation": preparer(request).refresh_resume(application_id)}
+            "preparation": preparer(request).refresh_resume(application_id) if body.generate else None}
 
 
 class ConfirmItem(StrictModel):
@@ -98,3 +91,13 @@ def dismiss_gap(suggestion_id: int, conn: Conn):
         raise NotFoundError("That technical gap is no longer on your review list.")
     conn.commit()
     return {"dismissed": True}
+
+
+@router.post("/experience-gaps/{suggestion_id}/reopen")
+def reopen_gap(suggestion_id: int, conn: Conn):
+    """Undo "not my experience"."""
+    if not conn.execute("UPDATE gap_suggestions SET state='pending' WHERE id=? AND state='dismissed'",
+                        (suggestion_id,)).rowcount:
+        raise NotFoundError("That technical gap is no longer on your review list.")
+    conn.commit()
+    return {"dismissed": False}

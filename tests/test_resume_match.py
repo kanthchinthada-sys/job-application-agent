@@ -166,8 +166,7 @@ def test_activity_can_show_alerting_without_claiming_a_different_tool():
     assert requirements.supports("Set up Datadog monitors for API latency.", requirements.options("Datadog"))
 
 
-def test_named_platform_gaps_have_related_bullets_and_documented_generation_counts_as_rag(
-        client, profile_data, make_job, fake_llm):
+def test_named_platforms_stay_gaps_and_documented_generation_counts_as_rag(client, profile_data, make_job):
     from app import technical_requirements as requirements
 
     owner = profile_data["experience"][0]["company"]
@@ -185,25 +184,6 @@ def test_named_platform_gaps_have_related_bullets_and_documented_generation_coun
         "Salesforce": "transferable", "SAP": "transferable", "POWERBI": "transferable", "RAG": "direct"}
     gaps = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()
     assert {requirements.key(r["skill"]) for r in gaps} == {"salesforce", "sap", "power bi"}
-    bullet = "Validated source-to-target mapping and reconciled reporting data to check integration behavior."
-    fake_llm.answer = {"text": bullet}
-    from app.resume_duplicates import same_accomplishment
-    from itertools import combinations
-
-    drafts = []
-    for gap in gaps:
-        path = f"/experience-gaps/{gap['id']}"
-        draft = client.post(f"{path}/draft").raise_for_status().json()
-        drafts.append(draft)
-        assert draft["draft_owner"] == owner
-        assert client.post(f"{path}/draft").raise_for_status().json()["draft_text"] == draft["draft_text"]
-
-    related = [draft for draft in drafts if draft["draft_is_related"]]
-    assert len(related) == 1 and related[0]["draft_text"] == bullet
-    assert "remains unverified" in related[0]["draft_note"]
-    assert all(draft["review_text"].startswith("If confirmed:") for draft in drafts)
-    assert not any(same_accomplishment(a["draft_text"], b["draft_text"]) for a, b in combinations(drafts, 2))
-    assert any("already on the résumé or another suggestion" in call["user"] for call in fake_llm.calls)
     assert not requirements.supports("Validated RAG-style retrieval of OpenSearch diagnostic logs.", ("rag",))
 
 
@@ -223,24 +203,6 @@ def test_cloud_ai_requirements_separate_transferable_work_from_vector_search():
     deployment = "Deployed containerized services with health checks and structured logging."
     assert requirements.relates(deployment, ("serverless",))
     assert not requirements.supports(deployment, ("serverless",))
-
-
-def test_uncatalogued_gap_can_use_model_selected_work_from_a_resume(client, profile_data, make_job, fake_llm):
-    owner = profile_data["experience"][0]["company"]
-    source = "Validated Databricks transformation rules and reconciled reporting data against source records."
-    profile_data["experience"][0]["highlights"] = [source]
-    client.put("/profile", json=profile_data).raise_for_status()
-    job = make_job(title="Data Engineer", description="Required skills:\n- Snowflake", required_skills=["Snowflake"],
-                   preferred_skills=[])
-    gap = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()[0]
-    proposal = "If confirmed: Reconciled Snowflake reporting data against source records while validating Databricks transformation rules."
-    answer = {"owner": owner, "text": source, "related": True, "why": "Related data validation work.",
-              "review_bullet": proposal}
-    fake_llm.queue = [{**answer, "based_on": ["PROFILE_99"]}, {**answer, "based_on": ["PROFILE_1"]}]
-    draft = client.post(f"/experience-gaps/{gap['id']}/draft").raise_for_status().json()
-    assert draft["draft_is_related"] and draft["draft_text"] == source
-    assert draft["review_text"] == proposal
-    assert "Cite numbered evidence" in fake_llm.calls[1]["user"]
 
 
 def test_a_saved_bullet_closes_a_pending_gap_even_when_it_cannot_be_inserted(
@@ -283,12 +245,12 @@ def test_a_proposal_repeating_verified_work_is_replaced_before_it_can_be_confirm
                    required_skills=["SoapUI"], preferred_skills=[])
     gap, = client.get(f"/experience-gaps?job_id={job['id']}").raise_for_status().json()
     duplicate = template.format(tool="SoapUI")
-    fake_llm.answer = {"owner": owner, "text": duplicate,
-                       "review_bullet": "If confirmed: " + duplicate}
+    proposal = ("Checked SoapUI requests against the service contract for the claims API, tracing rejected "
+                "messages to missing header fields before handover.")
+    fake_llm.queue = [{"owner": owner, "text": duplicate}, {"owner": owner, "text": proposal}]
     url = f"/experience-gaps/{gap['id']}"
     draft = client.post(f"{url}/draft").raise_for_status().json()
-    proposal = draft["review_text"].removeprefix("If confirmed: ")
-    assert "SoapUI" in proposal and not same_accomplishment(proposal, duplicate)
+    assert draft["draft_text"] == proposal and not same_accomplishment(proposal, duplicate)
     assert any("repeats a saved bullet" in call["user"] for call in fake_llm.calls)
     confirmed = client.post(f"{url}/confirm", json={"owner": draft["draft_owner"], "text": proposal, "confirmed": True})
     confirmed.raise_for_status()
@@ -321,35 +283,4 @@ def test_prototype_is_available_as_saved_evidence_for_the_first_resume(client, p
     documents = client.get(f"/applications/{aid}/documents").raise_for_status().json()
     content = next(d["content"] for d in documents if d["kind"] == "resume")
     assert text in content
-    assert len(client.get("/profile").raise_for_status().json()["experience_bank"]) == 1
-
-
-def test_repeated_fallback_offers_existing_related_bullet_without_copying_it(
-        client, db_path, profile_data, make_job, fake_llm, monkeypatch):
-    from app import tailoring
-
-    owner = profile_data["experience"][0]["company"]
-    template = ("Validated REST API integrations with {tool}, reconciling response fields against expected "
-                "mappings and investigating rejected records during checkout.")
-    verified = template.format(tool="Postman")
-    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
-                                        "status": "verified", "text": verified}]
-    client.put("/profile", json=profile_data).raise_for_status()
-    job = make_job(title="Integration Engineer", description="Required skills:\n- Salesforce",
-                   required_skills=["Salesforce"], preferred_skills=[])
-    doc = _draft(client, db_path, profile_data, make_job, job)
-    resume = tailoring.TailoredResume.model_validate_json(doc.content)
-    resume.experience[0].bullets.append(tailoring.Bullet(text=verified, original=verified, changed=False, source_id="EX01"))
-    with closing(database.connect(db_path)) as conn:
-        repository.add_document(conn, doc.application_id, "resume", "", resume.model_dump_json(), "ai", None, {})
-    gap, = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()
-    monkeypatch.setattr(gap_review, "_fallback_examples", lambda skill: (template.format(tool=skill),))
-    fake_llm.answer = {}
-    url = f"/experience-gaps/{gap['id']}"
-    suggestion = client.post(f"{url}/draft").raise_for_status().json()
-    assert suggestion["draft_reused_id"] == "EX01" and suggestion["draft_text"] == verified
-    confirmed = client.post(f"{url}/confirm", json={"owner": owner, "text": verified,
-                                                   "confirmed": True, "related": True}).raise_for_status().json()
-    assert confirmed["record_id"] == "EX01"
-    client.app.state.preparer.wait()
     assert len(client.get("/profile").raise_for_status().json()["experience_bank"]) == 1

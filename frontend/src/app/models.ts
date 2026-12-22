@@ -236,19 +236,18 @@ export interface ActivityItem { at: string; type: 'status' | 'document'; text: s
 export interface Activity { application_id: number; notes: string; notes_saved_at: string; items: ActivityItem[]; }
 
 
-export interface GapSuggestion {
-  id: number; job_id: number; job_title: string; job_company: string;
-  skill: string; requirement: string; owner_hint: string | null; example: string;
-  draft_owner?: string | null; draft_text?: string | null; draft_note?: string | null;
-  draft_is_related?: boolean;
-  draft_reused_id?: string | null;
-  record_id?: string | null;
-  review_text?: string | null;
-  superseded_texts?: string[];
-  already_covered?: boolean;
+export interface GapDraft {
+  draft_owner?: string | null; draft_text?: string | null; draft_note?: string | null; already_covered?: boolean;
 }
-
-export interface VerifiedGapEvidence { keyword: string; options: VerifiedEvidence[]; }
+export interface MatchTool { keyword: string; required: boolean; owner: string | null; text: string | null; }
+export interface MatchGap {
+  keyword: string; required: boolean; source: string; suggestion_id: number; skill: string; option_ids: number[];
+  dismissed: boolean; listed_only: boolean; owner: string | null; text: string | null; note: string | null;
+}
+export interface ApplicationMatch {
+  job_id: number; score: number | null; after_update: number | null; resume_version: number | null;
+  added: MatchTool[]; waiting: MatchTool[]; gaps: MatchGap[];
+}
 export interface SearchFilters { title: string; country: string; date_from: string; date_to: string; }
 export interface SearchPreset { id: number; name: string; filters: SearchFilters; last_run_at: string | null; }
 export interface InterviewPrep {

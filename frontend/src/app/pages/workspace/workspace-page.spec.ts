@@ -17,6 +17,8 @@ const LETTER_AI = { ...LETTER, id: 30, version: 1, source: 'ai', content: 'AI dr
     now_records: [{ id: 'EX03', text: 'Ran release suites (fictional).' }] }] },
   created_at: '2026-11-21T10:00:00Z' };
 
+const MATCH = { job_id: 1, score: 50, after_update: 50, resume_version: null, waiting: [], added: [], gaps: [] };
+
 async function workspace() {
   const ctx = setup([WorkspacePage]);
   const fixture = TestBed.createComponent(WorkspacePage);
@@ -34,6 +36,7 @@ function openDocuments(http: any, docs: unknown[], prep: unknown = IDLE, profile
   http.expectOne('/applications/7/documents').flush(docs);
   http.expectOne('/profile').flush({ updated_at: profileAt });
   http.match('/jobs/1').forEach((r: any) => r.flush({ ...JOB, description: 'x'.repeat(900) }));
+  http.match('/applications/7/match').forEach((r: any) => r.flush(MATCH));
   http.match('/applications/7/handoff').forEach((r: any) => r.flush({ copy_fields: [], checklist: [], warnings: [],
     screening_answers: [], cover_letter: null, resume: null, company: 'x', apply_url: null }));
   http.match('/applications/7/submission/plan').forEach((r: any) => r.flush({}, { status: 404, statusText: 'No plan' }));

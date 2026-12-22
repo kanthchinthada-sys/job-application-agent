@@ -119,6 +119,7 @@ CLOUD_MAX_TOKENS = 32000
 _CLAUDE_OUTPUT_LIMITS = {
     "resume writing": 10_000,
     "resume text": 10_000,
+    "resume summary": 6_000,
     "professional summary": 4_096,
     "cover letter prose": 3_072,
     "cover letter": 3_072,

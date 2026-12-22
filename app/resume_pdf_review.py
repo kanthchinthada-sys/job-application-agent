@@ -61,7 +61,7 @@ def check(data: bytes, resume: TailoredResume, coverage: resume_match.Coverage) 
 
     required_found, required_missing = [], []
     for row in coverage.rows:
-        if not row.required or row.placement not in resume_match._ON_RESUME:
+        if not row.required or row.placement not in resume_match.ON_RESUME:
             continue
         if resume_match._mentions(text, resume_match._terms(row.keyword), wording_only=True) or (
                 row.evidence and _compact(row.evidence).casefold() in text.casefold()):

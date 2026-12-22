@@ -318,7 +318,8 @@ def test_a_gap_you_really_have_can_be_added_and_used(ui: Page):
     job = ui.request.get("/jobs").json()[0]          # the job also asks for a tool the profile doesn't name
     ui.request.patch(f"/jobs/{job['id']}", data={"required_skills": job["required_skills"] + ["TestRail"]})
     generate(ui, "Resume only")
-    expect(ui.get_by_test_id("missing-technical-skills")).to_contain_text("TestRail")
+    ui.reload()
+    expect(ui.get_by_test_id("match-gaps")).to_contain_text("TestRail")
     ui.get_by_test_id("resume-details").locator("summary").first.click()
     gaps = ui.get_by_test_id("gaps")
     gaps.get_by_role("button", name="I have this").last.click()                 # the one next to TestRail
@@ -332,7 +333,7 @@ def test_a_gap_you_really_have_can_be_added_and_used(ui: Page):
     expect(ui.get_by_test_id("profile-changed")).to_contain_text("Profile updated since this draft")
     ui.get_by_test_id("profile-changed").get_by_role("button", name="Generate a new version").click()
     expect(ui.get_by_test_id("version")).to_contain_text("v2", timeout=30_000)
-    expect(ui.get_by_test_id("missing-technical-skills").filter(has_text="TestRail")).to_have_count(0)
+    expect(ui.get_by_test_id("added-tools")).to_contain_text("TestRail")
 
 
 def test_auto_apply_panel_submits_the_selected_version_and_refreshes_tracking(ui: Page):
@@ -356,8 +357,8 @@ def test_auto_apply_panel_submits_the_selected_version_and_refreshes_tracking(ui
     expect(panel.get_by_role("button", name="Approve and submit")).to_have_count(0)
 
 
-@pytest.mark.parametrize("from_gap_review", [False, True])
-def test_verified_evidence_improves_a_version_and_survives_pdf_export(ui: Page, from_gap_review):
+@pytest.mark.parametrize("from_match_card", [False, True])
+def test_verified_evidence_improves_a_version_and_survives_pdf_export(ui: Page, from_match_card):
     save_profile(ui)
     import_job(ui)
     open_workspace(ui)
@@ -375,20 +376,11 @@ def test_verified_evidence_improves_a_version_and_survives_pdf_export(ui: Page, 
 
     coverage = ui.get_by_test_id("resume-coverage")
     expect(coverage.get_by_test_id("keyword-coverage")).to_have_text("0%")
-    missing = coverage.get_by_test_id("missing-technical-skills")
-    expect(missing).to_contain_text("100% of the weighted score")
-    expect(missing).to_contain_text("Evidence already in your profile")
-    expect(missing).to_contain_text("Cypress")
-    if from_gap_review:
-        ui.get_by_role("tab", name="Job & skill match").click()
-        panel = ui.get_by_test_id("gap-review")
-        include = panel.get_by_role("switch", name="Include verified Cypress bullet in next résumé")
-        include.check()
-        ui.reload()
-        expect(include).to_be_checked()
-        panel.get_by_role("button", name="Generate résumé with 1 selected bullet").click()
-        expect(panel.get_by_test_id("gap-result")).to_contain_text("1 line verified")
-        panel.get_by_role("link", name="Open application and check resume progress").click()
+    card = ui.get_by_test_id("match-card")
+    expect(card.get_by_test_id("ats-score")).to_have_text("0%")
+    expect(card.get_by_test_id("waiting")).to_contain_text("Cypress")
+    if from_match_card:
+        card.get_by_role("button", name="Update résumé to 100%").click()
     else:
         coverage.get_by_text("Review technical requirements").click()
         coverage.get_by_role("button", name="Use verified evidence").click()
@@ -397,9 +389,10 @@ def test_verified_evidence_improves_a_version_and_survives_pdf_export(ui: Page, 
         expect(preview).to_contain_text("Coverage 0% → 100%")
         expect(ui.get_by_test_id("version")).to_contain_text("v1")
         preview.get_by_role("button", name="Save as new version").click()
-    expect(ui.get_by_test_id("version")).to_contain_text("v2")
+    expect(ui.get_by_test_id("version")).to_contain_text("v2", timeout=30_000)
     expect(coverage.get_by_test_id("keyword-coverage")).to_have_text("100%")
-    expect(missing).to_have_count(0)
+    expect(card.get_by_test_id("ats-score")).to_have_text("100%")
+    expect(card.get_by_test_id("waiting")).to_have_count(0)
     coverage.get_by_role("button", name="Check exported PDF").click()
     result = coverage.get_by_test_id("pdf-check-result")
     expect(result).to_contain_text("1 of 1 required terms")
@@ -424,184 +417,6 @@ def test_private_review_shows_with_an_experience_bank_and_never_prints(ui: Page)
     with ui.context.expect_page() as printed:
         ui.get_by_test_id("print-resume").click()
     expect(printed.value.locator("body")).not_to_contain_text("Private review")
-
-
-def test_technical_gap_review_generates_a_new_resume(ui: Page):
-    save_profile(ui)
-    job = ui.request.post("/jobs", data={
-        "title": "SDET", "company": "Example Shop (fictional)",
-        "description": "Required qualifications:\n- Hands-on experience with Cypress\n- Excellent communication.",
-        "required_skills": ["Cypress", "Communication"],
-    })
-    assert job.ok
-    snapshot = job.json()
-    made = ui.request.post("/applications", data={"job_id": snapshot["id"]})
-    assert made.ok
-    aid = made.json()["id"]
-    initial = ui.request.post(f"/applications/{aid}/drafts", data={"kind": "resume"})
-    assert initial.ok
-
-    def stale_job(route):
-        response = route.fetch()
-        data = response.json()
-        data.pop("pending_technical_gaps", None)
-        route.fulfill(response=response, json=data)
-
-    drafts = []
-    ui.route(f"**/jobs/{snapshot['id']}", stale_job)
-    ui.route("**/experience-gaps/*/draft", lambda route: drafts.append(route))
-    with ui.expect_request("**/experience-gaps/*/draft"):
-        ui.goto(f"/ui/#/applications/{aid}?tab=match")
-    panel = ui.get_by_test_id("gap-review")
-    expect(panel.get_by_role("textbox")).to_be_visible()
-    expect(panel.get_by_role("textbox")).to_have_value("")
-    expect(panel.get_by_test_id("gap-drafting")).to_be_visible()
-    drafts.pop().continue_()
-    # the AI writes the line at the best-fitting employer; nothing to type
-    expect(panel.get_by_role("textbox")).to_have_value(re.compile(r"^Built Cypress tests for the checkout flow"))
-    expect(panel.get_by_label("Employer or project")).to_have_value("Example Corp (fictional)")
-    expect(panel).to_contain_text("Why here: Checkout testing happened there.")
-    enable = panel.get_by_test_id("gap-add-all").get_by_role("button")
-    expect(enable).to_be_disabled()
-    panel.get_by_role("switch").check()
-    enable.click()
-    expect(panel.get_by_role("status")).to_contain_text("verified")
-    bank = ui.request.get("/profile").json()["experience_bank"]
-    assert any(r["status"] == "verified" and r["text"].startswith("Built Cypress tests") for r in bank)
-    panel.get_by_role("link", name="Open application and check resume progress").click()
-    expect(ui.get_by_test_id("status-resume")).to_contain_text("v2", timeout=30_000)
-    latest = next(d for d in ui.request.get(f"/applications/{aid}/documents").json() if d["kind"] == "resume")
-    coverage = ui.request.get(f"/documents/{latest['id']}/technical-coverage").json()
-    assert next(r for r in coverage["rows"] if r["keyword"].lower() == "cypress")["placement"] == "bullet"
-
-
-def test_added_job_gap_review_refreshes_after_a_skill_edit(ui: Page):
-    save_profile(ui)
-    import_job(ui)
-    added = ui.get_by_test_id("added-job")
-    required = added.locator("#a-required")
-    panel = added.get_by_test_id("gap-review")
-    required.fill("Cypress")
-    added.get_by_role("button", name="Save changes").click()
-    expect(panel.get_by_role("textbox")).to_have_value(re.compile(r"^Built Cypress tests"))
-
-    required.fill("Datadog")
-    added.get_by_role("button", name="Save changes").click()
-    expect(panel.get_by_text("Datadog", exact=True)).to_be_visible()
-    expect(panel.get_by_text("Cypress", exact=True)).to_have_count(0)
-
-
-def test_gap_review_validates_the_whole_batch_and_generates_only_once(ui: Page):
-    save_profile(ui)
-    skills = ["Cypress", "Gatling", "Datadog", "Prometheus", "Grafana", "Alerting", "Redis"]
-    examples = {
-        "Cypress": "Automated the checkout confirmation flow with Cypress and verified expired payment messages.",
-        "Gatling": "Ran Gatling load tests on the inventory API to measure response times when stock changed.",
-        "Datadog": "Investigated worker restarts in Datadog and correlated log timestamps with queue failures.",
-        "Prometheus": "Compared Prometheus scrape metrics against service health checks to isolate missing telemetry.",
-        "Grafana": "Built Grafana dashboards to track background job durations and identify delayed tasks.",
-        "Alerting": "Configured alerting for backup failures and verified that test events reached the on-call channel.",
-        "Redis": "Tested Redis cache expiry and checked that the application fetched fresh inventory after invalidation.",
-    }
-    job = ui.request.post("/jobs", data={"title": "SDET", "company": "Example Shop (fictional)",
-        "description": "Required qualifications:\n- " + "\n- ".join(skills), "required_skills": skills}).json()
-    aid = ui.request.post("/applications", data={"job_id": job["id"]}).json()["id"]
-    assert ui.request.post(f"/applications/{aid}/drafts", data={"kind": "resume"}).ok
-    gaps = {r["skill"].casefold(): r["id"] for r in ui.request.get(f"/experience-gaps?job_id={job['id']}").json()}
-    ui.route("**/experience-gaps/*/draft", lambda route: route.fulfill(status=502, json={"detail": "No draft available."}))
-    path = f"/ui/#/applications/{aid}?tab=match"
-    ui.goto(path)
-    editors = {s: ui.get_by_test_id(f"gap-row-{gaps[s.casefold()]}") for s in skills}
-    cypress, gatling = editors["Cypress"], editors["Gatling"]
-    line = "Ran load tests for the checkout API to compare release performance."
-    invalid = {"Cypress", "Gatling"}
-    for skill, row in editors.items():
-        bullet = line if skill in invalid else examples[skill]
-        row.get_by_label("Employer or project").select_option("Example Corp (fictional)")
-        row.get_by_role("textbox").fill(bullet)
-        row.get_by_role("switch").check()
-    ui.get_by_role("button", name="Generate résumé with 7 selected bullets").click()
-    expect(ui.get_by_test_id("gap-result")).to_contain_text("save your selected bullets together")
-    expect(cypress.get_by_role("alert")).to_contain_text("Mention Cypress")
-    expect(gatling.get_by_role("alert")).to_contain_text("Mention Gatling")
-    assert all(r["status_note"] != "Confirmed from technical gap review"
-               for r in ui.request.get("/profile").json()["experience_bank"])
-    ui.get_by_role("tab", name="Documents").click()
-    expect(ui.get_by_test_id("status-resume")).to_contain_text("v1")
-    ui.get_by_role("tab", name="Job & skill match").click()
-    expect(gatling.get_by_role("textbox")).to_have_value(line)
-    for row in editors.values():
-        expect(row.get_by_role("switch")).to_be_checked()
-    for skill in invalid:
-        editors[skill].get_by_role("textbox").fill(examples[skill])
-        expect(editors[skill].get_by_role("switch")).not_to_be_checked()
-        editors[skill].get_by_role("switch").check()
-    ui.get_by_role("button", name="Generate résumé with 7 selected bullets").click()
-    expect(ui.get_by_test_id("gap-result")).to_contain_text("7 lines verified")
-    ui.get_by_role("link", name="Open application and check resume progress").click()
-    expect(ui.get_by_test_id("status-resume")).to_contain_text("v2", timeout=30_000)
-    versions = [d for d in ui.request.get(f"/applications/{aid}/documents").json() if d["kind"] == "resume"]
-    assert [d["version"] for d in versions] == [2, 1]
-    confirmed = [r["text"] for r in ui.request.get("/profile").json()["experience_bank"]
-                 if r["status"] == "verified" and r["status_note"] == "Confirmed from technical gap review"]
-    assert sorted(confirmed) == sorted(examples.values())
-
-
-def test_suggest_a_bullet_and_accept_without_typing(ui: Page):
-    save_profile(ui)
-    job = ui.request.post("/jobs", data={"title": "SDET", "company": "Example Shop (fictional)",
-        "description": "Required qualifications:\n- Cypress", "required_skills": ["Cypress"]}).json()
-    aid = ui.request.post("/applications", data={"job_id": job["id"]}).json()["id"]
-    assert ui.request.post(f"/applications/{aid}/drafts", data={"kind": "resume"}).ok
-    ui.route(re.compile(r"/experience-gaps/\d+/draft$"), lambda r: r.fulfill(
-        status=502, json={"detail": "No draft available."}))
-    ui.goto(f"/ui/#/applications/{aid}?tab=match")
-    panel = ui.get_by_test_id("gap-review")
-    expect(panel).to_contain_text("No draft available.")
-    expect(panel.get_by_label("Employer or project")).to_have_value("")
-    expect(panel.get_by_role("textbox")).to_have_value("")
-    panel.get_by_role("button", name="Suggest a bullet").click()
-    expect(panel.get_by_role("textbox")).to_have_value(re.compile(r"^Built Cypress tests for the checkout flow"))
-    expect(panel.get_by_label("Employer or project")).to_have_value("Example Corp (fictional)")
-    text = panel.get_by_role("textbox").input_value()
-    expect(panel.get_by_role("switch")).not_to_be_checked()
-    panel.get_by_role("button", name="Accept bullet and update résumé").click()
-    expect(panel.get_by_test_id("gap-result")).to_contain_text("A new résumé has been requested")
-    bank = ui.request.get("/profile").json()["experience_bank"]
-    assert any(r["status"] == "verified" and r["text"] == text for r in bank)
-    panel.get_by_role("link", name="Open application and check resume progress").click()
-    expect(ui.get_by_test_id("status-resume")).to_contain_text("v2", timeout=30_000)
-    docs = ui.request.get(f"/applications/{aid}/documents").json()
-    assert text in next(doc["content"] for doc in docs if doc["kind"] == "resume")
-
-
-def test_related_bullet_is_visible_without_having_to_fill_a_draft(ui: Page):
-    save_profile(ui)
-    profile = ui.request.get("/profile").json()
-    profile.pop("updated_at", None)
-    owner = profile["experience"][0]["company"]
-    source = "Tested REST APIs with Postman and traced integration defects to incorrect record mappings."
-    profile["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
-                                  "status": "verified", "text": source}]
-    assert ui.request.put("/profile", data=profile).ok
-    job = ui.request.post("/jobs", data={"title": "SDET", "company": "Example Shop (fictional)",
-        "description": "Required qualifications:\n- Salesforce", "required_skills": ["Salesforce"]}).json()
-    aid = ui.request.post("/applications", data={"job_id": job["id"]}).json()["id"]
-    ui.goto(f"/ui/#/applications/{aid}?tab=match")
-    panel = ui.get_by_test_id("gap-review")
-    expect(panel.get_by_test_id("related-gap-draft")).to_have_text(source)
-    expect(panel).to_contain_text(owner)
-    expect(panel.get_by_role("textbox")).to_have_count(0)
-    expect(panel.get_by_test_id("proposed-gap-draft")).to_contain_text("If confirmed: Tested Salesforce")
-    bank = ui.request.get("/profile").json()["experience_bank"]
-    assert any(r["status"] == "unverified" and r["text"].startswith("If confirmed: Tested Salesforce") for r in bank)
-    panel.get_by_role("button", name="Review proposed bullet").click()
-    expect(panel.get_by_role("textbox")).to_have_value(re.compile(r"^Tested Salesforce"))
-    expect(panel.get_by_role("switch")).not_to_be_checked()
-    panel.get_by_role("button", name="Accept bullet and update résumé").click()
-    expect(panel.get_by_test_id("gap-result")).to_contain_text("A new résumé has been requested")
-    bank = ui.request.get("/profile").json()["experience_bank"]
-    assert any(r["status"] == "verified" and r["text"].startswith("Tested Salesforce") for r in bank)
 
 
 def test_tracking_activity_retries_and_opens_its_document_version(ui: Page):
@@ -633,52 +448,51 @@ def test_tracking_activity_retries_and_opens_its_document_version(ui: Page):
     expect(ui.get_by_role("textbox", name="Notes")).to_have_value("Fictional recruiter follow-up.")
 
 
-def test_replaced_gap_draft_clears_its_cached_confirmation_and_preserves_other_edits(ui: Page):
+def test_prepare_shows_the_score_and_a_gap_suggestion_raises_it_before_and_after_the_resume(ui: Page):
     save_profile(ui)
-    profile = ui.request.get("/profile").json()
-    profile.pop("updated_at", None)
-    owner = profile["experience"][0]["company"]
-    template = ("Tested REST integrations with {tool}, comparing request behavior against browser failures "
-                "and documenting discrepancies for investigation alongside developers.")
-    old = template.format(tool="SoapUI")
-    profile["experience_bank"] = [
-        {"id": "EX01", "owner": owner, "owner_kind": "experience", "status": "verified",
-         "text": template.format(tool="Postman")},
-        {"id": "EX02", "owner": owner, "owner_kind": "experience", "status": "unverified",
-         "group": "SoapUI", "text": "If confirmed: " + old},
-    ]
-    assert ui.request.put("/profile", data=profile).ok
-    skills = ["SoapUI", "Cypress"]
-    job = ui.request.post("/jobs", data={"title": "QA Engineer", "company": "Example Shop (fictional)",
-        "description": "Required skills:\n- SoapUI\n- Cypress", "required_skills": skills}).json()
-    aid = ui.request.post("/applications", data={"job_id": job["id"]}).json()["id"]
-    assert ui.request.post(f"/applications/{aid}/drafts", data={"kind": "resume"}).ok
-    gaps = {row["skill"]: row["id"] for row in ui.request.get(f"/experience-gaps?job_id={job['id']}").json()}
-    response = ui.request.post(f"/experience-gaps/{gaps['SoapUI']}/draft")
-    assert response.ok, response.text()
-    new = response.json()["review_text"].removeprefix("If confirmed: ")
-    assert new != old
-    manual = "Automated Cypress browser checks for saved invoice exports, verifying the accounting period in downloaded reports."
-    me = ui.request.get("/auth/me").json()
-    key = "job-agent.gap-edits." + (me["username"] or "local")
-    ui.evaluate("([key, edits]) => sessionStorage.setItem(key, JSON.stringify(edits))", [key, {
-        str(gaps["SoapUI"]): {"owner": owner, "text": old, "confirmed": True},
-        str(gaps["Cypress"]): {"owner": owner, "text": manual, "confirmed": True},
-    }])
+    job = ui.request.post("/jobs", data={"title": "SDET", "company": "Example Shop (fictional)",
+        "description": "Required qualifications:\n- Python\n- Cypress\n- Gatling\n- Datadog",
+        "required_skills": ["Python", "Cypress", "Gatling", "Datadog"]}).json()
+    main_nav(ui, "Saved jobs")
+    ui.get_by_role("button", name="Prepare application").click()
+    card = ui.get_by_test_id("match-card")
+    score = card.get_by_test_id("ats-score")
+    expect(card).to_contain_text("Expected ATS match")
+    expect(score).to_have_text("25%")
+    expect(card.get_by_test_id("added-tools")).to_contain_text("Python")          # nothing to select
+    expect(ui.get_by_test_id("status-resume")).to_contain_text("Not generated")     # and nothing written yet
 
-    ui.goto(f"/ui/#/applications/{aid}?tab=match")
-    soap = ui.get_by_test_id(f"gap-row-{gaps['SoapUI']}")
-    cypress = ui.get_by_test_id(f"gap-row-{gaps['Cypress']}")
-    expect(soap.get_by_role("textbox")).to_have_value(new)
-    expect(soap.get_by_role("switch")).not_to_be_checked()
-    expect(cypress.get_by_role("textbox")).to_have_value(manual)
-    expect(cypress.get_by_role("switch")).to_be_checked()
-    expect(ui.get_by_test_id("gap-result")).to_contain_text("Updated SoapUI")
+    gaps = card.get_by_test_id("match-gaps")
+    gaps.get_by_role("button", name="Cypress").click()
+    editor = card.get_by_test_id("gap-editor")
+    expect(editor.get_by_role("textbox")).to_have_value(re.compile(r"^Built Cypress tests for the checkout flow"))
+    expect(editor.get_by_label("Employer or project")).to_have_value("Example Corp (fictional)")
+    expect(editor).to_contain_text("Why here: Checkout testing happened there.")
+    text = editor.get_by_role("textbox").input_value()
+    assert not any(text in r["text"] for r in ui.request.get("/profile").json()["experience_bank"])
+    editor.get_by_role("button", name="I did this, add it").click()
+    expect(score).to_have_text("50%")
+    assert ui.request.get("/applications/1/documents").json() == []
 
-    soap.get_by_role("switch").check()
-    ui.get_by_role("button", name="Generate résumé with 2 selected bullets").click()
-    expect(ui.get_by_test_id("gap-result")).to_contain_text("2 lines verified")
-    ui.get_by_role("link", name="Open application and check resume progress").click()
-    expect(ui.get_by_test_id("status-resume")).to_contain_text("v2", timeout=30_000)
-    latest = next(doc for doc in ui.request.get(f"/applications/{aid}/documents").json() if doc["kind"] == "resume")
-    assert new in latest["content"] and manual in latest["content"] and old not in latest["content"]
+    gaps.get_by_role("button", name="Gatling").click()                              # the fake AI never names Gatling
+    expect(editor.get_by_role("alert")).to_contain_text("Try again, or write your own")
+    editor.get_by_role("button", name="Not my experience").click()
+    expect(card.get_by_test_id("rejected-gaps")).to_contain_text("Gatling")
+    expect(gaps.get_by_role("button", name="Gatling")).to_have_count(0)
+    card.get_by_role("button", name="Undo Gatling").click()
+    expect(gaps.get_by_role("button", name="Gatling")).to_be_visible()
+
+    generate(ui, "Resume only")
+    expect(card).to_contain_text("Measured on résumé v1")
+    expect(score).to_have_text("50%")
+    gaps.get_by_role("button", name="Datadog").click()
+    expect(editor.get_by_role("alert")).to_be_visible()
+    editor.get_by_role("textbox").fill("Investigated worker restarts in Datadog and matched log timestamps with queue failures.")
+    editor.get_by_role("button", name="I did this, add it").click()
+    expect(card.get_by_test_id("waiting")).to_contain_text("Datadog")
+    expect(score).to_have_text("50%")                                              # the résumé has not changed yet
+    card.get_by_role("button", name="Update résumé to 75%").click()
+    expect(score).to_have_text("75%", timeout=30_000)
+    expect(card).to_contain_text("Measured on résumé v2")
+    content = next(d for d in ui.request.get("/applications/1/documents").json() if d["kind"] == "resume")["content"]
+    assert text in content and "Datadog" in content and job["id"]

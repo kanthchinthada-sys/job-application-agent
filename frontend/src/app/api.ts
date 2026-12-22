@@ -5,7 +5,7 @@ import { firstValueFrom, Observable } from 'rxjs';
 import {
   AIMatchReport, AiSettings, AiStatus, Application, BankImportReport, BankRecord, RecordStatus, BoardSearch, Doc, ExtractedSkills, Handoff, Health, ImportedJob, Job, MatchReport,
   NewJob, QuickAdd, ResumeImport, CountryOption, SearchResult, FoundJob, PrepareFoundResult, ApifyRun, ApifySettings, Preparation, Me, Requirements,
-  Activity, IntakeStatus, GapSuggestion, VerifiedGapEvidence, SearchFilters, SearchPreset, InterviewPrep, SectionEdit, SectionReview, BenchmarkResult,
+  Activity, IntakeStatus, GapDraft, ApplicationMatch, SearchFilters, SearchPreset, InterviewPrep, SectionEdit, SectionReview, BenchmarkResult,
   TechnicalCoverage, EvidencePreview, ResumePdfCheck, AutoApplySetup, AutoApplyRun, AutoApplyApproval, AutoApplyScreening,
   Invite, GmailCheck, GmailConnection } from './models';
 
@@ -141,6 +141,7 @@ export class Api {
   saveVersion(docId: number, content: string) {
     return this.call(this.http.post<Doc>(`/documents/${docId}/versions`, { content }));
   }
+  applicationMatch(appId: number) { return this.call(this.http.get<ApplicationMatch>(`/applications/${appId}/match`)); }
   technicalCoverage(docId: number) {
     return this.call(this.http.get<TechnicalCoverage>(`/documents/${docId}/technical-coverage`));
   }
@@ -199,33 +200,19 @@ export class Api {
       '/profile/experience-line', body));
   }
   saveProfile(profile: unknown) { return this.call(this.http.put('/profile', profile)); }
-  verifiedGapEvidence(jobId: number) {
-    return this.call(this.http.get<VerifiedGapEvidence[]>('/experience-gaps/verified',
-      { params: { job_id: jobId } }));
-  }
-  experienceGaps(jobId?: number) {
-    const params: Record<string, string> = jobId === undefined ? {} : { job_id: String(jobId) };
-    return this.call(this.http.get<GapSuggestion[]>('/experience-gaps', { params }));
-  }
   draftGap(id: number, again = false, owner?: string) {
     const params: Record<string, string> = {};
     if (again) params['again'] = 'true';
     if (owner) params['owner'] = owner;
-    return this.call(this.http.post<GapSuggestion>(`/experience-gaps/${id}/draft`, {},
+    return this.call(this.http.post<GapDraft>(`/experience-gaps/${id}/draft`, {},
       { params }));
   }
-  confirmGap(id: number, owner: string, text: string, related = false) {
-    return this.call(this.http.post<{ record_id: string; application_id: number; preparation: Preparation }>(
-      `/experience-gaps/${id}/confirm`, { owner, text, confirmed: true, related }));
+  /** Saves the bullet as verified and pins it to this job. The résumé is written only when you create or update it. */
+  confirmGap(id: number, owner: string, text: string) {
+    return this.call(this.http.post<{ record_id: string; application_id: number }>(
+      `/experience-gaps/${id}/confirm`, { owner, text, confirmed: true, generate: false }));
   }
-  saveGapForReview(id: number) {
-    return this.call(this.http.post<BankRecord>(`/experience-gaps/${id}/bank-review`, {}));
-  }
-  confirmGaps(items: { id: number; owner: string; text: string }[], jobId?: number, verifiedIds: string[] = []) {
-    return this.call(this.http.post<{ record_ids: string[]; application_ids: number[]; preparations: Preparation[];
-      rejected: Record<number, string> }>('/experience-gaps/confirm',
-      { items, confirmed: true, report_errors: true, job_id: jobId, verified_ids: verifiedIds }));
-  }
+  reopenGap(id: number) { return this.call(this.http.post(`/experience-gaps/${id}/reopen`, {})); }
   dismissGap(id: number) { return this.call(this.http.delete(`/experience-gaps/${id}`)); }
   savedSearches() { return this.call(this.http.get<SearchPreset[]>('/search/saved')); }
   saveSearch(name: string, filters: SearchFilters) {

@@ -1788,7 +1788,7 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     returned = 0
     writer = None
     if not exact_lines and plan is not None and cloud:
-        # Claude or OpenAI write the summary and bullets from the bank, every claim checked against its cited
+        # Claude or OpenAI write the bullets from the bank, every claim checked against its cited
         # records. The local model keeps the step-by-step path below (one bullet, one summary sentence at a time).
         from app import resume_writer
         priorities = [e for e in evidence_priorities(profile, job, plan) if e["records"]][:5]
@@ -1850,38 +1850,31 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     support: list[str] = []
     summary_checks: list[dict] = []       # per sentence: unsupported claims vs style problems, and the decision
     if writer is not None:
-        from app import resume_writer
-        # the summary's checks in the review's usual shape: what the AI wrote, why it failed, what happened
-        for c in writer["checks"]:
-            if c.get("part") == "summary":
-                summary_checks.append({"item": "AI writing", "ai_sentence": c["line"], "style": [],
-                                       "unsupported": [{"kind": "check", "detail": p} for p in c["problems"]],
-                                       "records": [{"id": i} for i in c["records"]], "decision": c["action"],
-                                       "sentence": c["now"] or ""})
-        written, reserve = writer["summary"], writer["reserve"]
-        project_records = {r.id for r in profile.experience_bank if r.owner_kind == "project"}
-        employment = [s for s in written if not project_records.intersection(writer["sentence_records"].get(s, []))]
-        if len(employment) >= 3:
-            written = employment
-            reserve = [s for s in reserve if not project_records.intersection(writer["sentence_records"].get(s, []))]
-        if len(written) >= 3:
-            summary, summary_notes = resume_writer.fit_summary(written, reserve, summary_lines,
-                                                               SUMMARY_MIN_LINES, SUMMARY_MAX_LINES, job=job)
-            source, moved = "ai_written", []
+        from app import summary_writer
+        # its own call, after the bullets: the case for this role across the whole career, without retelling them
+        page = [(role.company, b.text, b.source_ids or [b.source_id]) for role in roles for b in role.bullets]
+        summary_result = summary_writer.write(llm, profile, job, plan, priorities, page)
+        lap("AI writing (professional summary)")
+        for c in summary_result["checks"]:
+            summary_checks.append({"item": "AI writing", "ai_sentence": c["line"], "style": [],
+                                   "unsupported": [{"kind": "check", "detail": p} for p in c["problems"]],
+                                   "records": [{"id": i} for i in c["records"]], "decision": c["action"], "sentence": ""})
+        summary, summary_notes, moved = summary_result["text"], [], []
+        if summary:
+            source = "ai_written"
             # where each printed summary sentence comes from (record IDs, for you only)
-            for sentence, ids in writer["sentence_records"].items():
-                if sentence in summary:
-                    summary_checks.append({"item": "AI writing", "sentence": sentence, "decision": "kept",
-                                           "records": [{"id": i} for i in ids], "unsupported": [], "style": []})
+            summary_checks += [{"item": "AI writing", "sentence": sentence, "decision": "kept",
+                                "records": [{"id": i} for i in ids], "unsupported": [], "style": []}
+                               for sentence, ids in summary_result["sentences"]]
         else:
             # Keep the fallback tied to this job's evidence without another provider call.
             summary, summary_notes = compose_summary(llm, profile, job, selection, answers={}, plan=plan,
                                                      checks=summary_checks)
-            if summary:
-                source, moved = "profile_evidence", []
-            else:
-                summary, source, moved = reorder_summary(profile.summary or "", job), "profile_reordered", []
-            summary_notes.insert(0, "The summary uses verified evidence selected for this posting where the AI draft needed revision.")
+            source = "profile_evidence"
+            if not summary:
+                summary, source = reorder_summary(profile.summary or "", job), "profile_reordered"
+            warnings.append("The AI's Professional Summary didn't pass the fact checks, so it was put together from your "
+                            "own lines and may read less well. Generate again or edit it.")
     elif exact_lines and EXACT_SUMMARY and plan is not None:
         summary, moved = exact_summary(profile, job, plan, roles)
         source = "bank_exact"
@@ -2089,10 +2082,11 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
         # its check (repaired, replaced by a faithful version of its record, or left out). For you only.
         review["writing"] = {
             "method": "bank_writer_v1",
-            "summary_records": writer["summary_records"],
+            "summary_angle": summary_result["angle"],        # the case the AI made for this role
+            "summary_records": [ids for _, ids in summary_result["sentences"]],
             "bullets": [{"company": role.company, "text": b.text, "records": b.source_ids or [b.source_id]}
                         for role in resume.experience for b in role.bullets],
-            "checks": writer["checks"],
+            "checks": writer["checks"] + summary_result["checks"],
         }
     review["layout"] = page_fit
     review["line_fit"] = line_fit

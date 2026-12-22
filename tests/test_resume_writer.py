@@ -6,31 +6,32 @@ import re
 
 import pytest
 
-from app import resume_writer, tailoring
+from app import resume_writer, summary_writer, tailoring
 from app.llm import LLMOutputError
 from app.resume_render import render
 from tests.test_bank import LEAD_JOB, SDET_JOB, with_bank
 
 GOOD_SUMMARY = [
-    {"text": "Quality engineer with 9+ years across banking and healthcare, building Java API automation for "
-             "microservices (fictional).", "record_ids": ["IDENTITY", "CH01"]},
-    {"text": "Tests asynchronous services end to end, following each request until its final state is "
-             "confirmed (fictional).", "record_ids": ["CH02"]},
-    {"text": "Defines test strategies and closure criteria, and coordinates testing scope and priorities across the "
-             "team (fictional).", "record_ids": ["NB01"]},
-    {"text": "Mentors QA colleagues in reusable automation patterns and in validating data with SQL "
-             "(fictional).", "record_ids": ["NB04"]},
+    {"text": "Quality engineer with 9+ years across banking and healthcare, moving from data validation on a bank platform "
+             "to automation for the microservices behind clinical software (fictional).", "record_ids": ["IDENTITY", "R1", "R2"]},
+    {"text": "Knows how distributed services fail, and works from an ambiguous symptom to the product, the test or the "
+             "environment that caused it (fictional).", "record_ids": ["CH01", "CH02"]},
+    {"text": "Test planning and hands-on Java automation come from the same person, so the coverage decided in planning is "
+             "the coverage that gets built (fictional).", "record_ids": ["CH01", "NB01"]},
+    {"text": "That mix of SQL data checks and API testing suits a platform where a wrong record matters as much as a failed "
+             "call (fictional).", "record_ids": ["NB01", "NB04", "CH01"]},
 ]
 
 
 class FakeCloud:
-    """Stands in for Claude: answers the writer call, then the repair call."""
+    """Stands in for Claude: answers the writer call, the repair call and the summary call (``summary``: one answer, or
+    a list of answers, one per attempt)."""
     model = "claude-fake"
     writes_whole_resume = True
 
     def __init__(self, bullets=None, summary=None, skills=None, repair=None, error=None):
         self.bullets, self.summary, self.skills, self.repair, self.error = bullets, summary, skills, repair, error
-        self.calls = []
+        self.calls, self.summaries = [], 0
 
     def generate_json(self, system, user, schema, **kw):
         self.calls.append({"system": system, "user": user})
@@ -38,11 +39,14 @@ class FakeCloud:
             raise self.error
         if system == resume_writer.REPAIR:
             return {"lines": self.repair or []}
+        if system == summary_writer.SYSTEM:
+            drafts = self.summary if self.summary and isinstance(self.summary[0], list) else [self.summary or GOOD_SUMMARY]
+            self.summaries += 1
+            return {"angle": "Finds the cause.", "sentences": drafts[min(self.summaries, len(drafts)) - 1]}
         roles = {}
         for rid, role in (self.bullets or {}).items():
             roles.setdefault(role[0], []).append({"text": role[1], "record_ids": rid.split("+")})
-        return {"skills": self.skills or [], "summary": self.summary if self.summary is not None else GOOD_SUMMARY,
-                "reserve": [], "roles": [{"role": r, "bullets": b} for r, b in roles.items()]}
+        return {"skills": self.skills or [], "roles": [{"role": r, "bullets": b} for r, b in roles.items()]}
 
     def status(self):
         return {"provider": "claude", "reachable": True, "model": self.model, "model_available": True}
@@ -108,34 +112,6 @@ def test_a_record_with_a_caveat_is_never_sent_to_the_ai():
     assert "184 seconds" not in llm.calls[0]["user"]             # CH03: a measurement with conditions
 
 
-def test_a_summary_sentence_with_an_outcome_no_record_states_is_left_out():
-    bad = "Mentors QA colleagues on automation patterns, raising the team's testing practice (fictional)."
-    resume, review = _resume(FakeCloud(summary=GOOD_SUMMARY + [{"text": bad, "record_ids": ["NB04"]}]))
-    assert bad not in resume.summary
-    assert any(c["line"] == bad and c["action"] == "left out" and any("outcome" in p for p in c["problems"])
-               for c in review["writing"]["checks"])
-
-
-def test_a_summary_sentence_that_repeats_a_bullet_or_invents_a_number_is_left_out():
-    copy = "Developed reusable Java API automation for microservices using REST Assured and JUnit 5 (fictional)."
-    invented = "Cut release testing time by 70% across four product teams (fictional)."
-    llm = FakeCloud(summary=GOOD_SUMMARY + [{"text": copy, "record_ids": ["CH01"]},
-                                            {"text": invented, "record_ids": ["CH02"]}])
-    resume, review = _resume(llm)
-    assert copy not in resume.summary and "70%" not in resume.summary
-    assert resume.summary.count(".") >= 4
-    left = [c for c in review["summary_checks"] if c.get("action") in ("left out",) or c.get("decision") == "left out"]
-    assert len(left) >= 2
-
-
-def test_too_little_summary_holds_up_so_job_ranked_profile_evidence_is_used():
-    llm = FakeCloud(summary=[{"text": "Expert in everything with 30 years at 12 companies.", "record_ids": ["CH01"]}])
-    resume, review = _resume(llm)
-    assert resume.summary_source == "profile_evidence" and "30 years" not in resume.summary
-    assert resume.summary != with_bank().summary
-    assert "SUMMARY FOR THIS POSTING" in llm.calls[0]["user"]
-
-
 def test_core_skills_in_the_postings_terms_keep_only_what_your_profile_backs():
     lines = [{"name": "Test Strategy and Release Readiness", "skills": ["Test strategy", "Defect triage", "Cypress"]},
              {"name": "API Test Automation", "skills": ["REST Assured", "JUnit 5", "API testing"]},
@@ -164,14 +140,6 @@ def test_the_local_model_keeps_its_step_by_step_path():
     local.answer = {"bullets": [], "sentences": []}
     _resume(local)
     assert all(c["system"] != resume_writer.SYSTEM for c in local.calls)
-
-
-def test_the_summary_fits_six_to_seven_printed_lines():
-    lines_of = lambda text: len(text) / 100
-    summary, notes = resume_writer.fit_summary(["a" * 150] * 3, ["b" * 150, "c" * 150, "d" * 150], lines_of, 6, 7)
-    assert 6 <= lines_of(summary) <= 7.3 and not notes
-    summary, notes = resume_writer.fit_summary(["a" * 150] * 3, [], lines_of, 6, 7)
-    assert notes and "shorter summary" in notes[0]
 
 
 def test_by_default_claude_or_openai_write_and_the_local_model_prints_your_lines_exactly(monkeypatch):
@@ -289,24 +257,6 @@ def test_deduplication_spans_employers_projects_achievements_and_summary():
     assert same_accomplishment(first, second) and not same_accomplishment(first, distinct)
 
 
-def test_summary_uses_direct_employment_proof_even_when_the_record_was_not_picked_for_bullets():
-    from app import selection
-    from app.schemas import BankRecord
-
-    profile = with_bank()
-    prototype = BankRecord(id="AB01", owner=profile.experience[1].company, owner_kind="experience", status="verified",
-                           text="Built a reconciliation prototype that turned mapping rules into executable validation checks.")
-    profile.experience_bank.append(prototype)
-    posting = SDET_JOB.model_copy(update={"title": "Forward Deployed Engineer", "description": "Required skills:\n- Prototyping",
-                                         "required_skills": ["Prototyping"], "preferred_skills": []})
-    plan = selection.plan(profile, posting)
-    anchors = resume_writer.summary_evidence(profile, posting, plan, [])
-    assert any(record.id == prototype.id for _, record in anchors)
-    prompt = resume_writer.build_prompt(profile, posting, plan, [], [], anchors)
-    assert prototype.text in prompt and "Cite AB01" in prompt
-    assert resume_writer._years_and_identity(profile) not in prompt
-
-
 @pytest.mark.parametrize("line, repeat", [
     ("Earned Northbank’s Beacon Award in Q1 2024 and Circle of Excellence Award for FY2024.", True),
     ("Received the Beacon Award.", True),
@@ -380,6 +330,59 @@ def test_the_summary_does_not_retell_a_bullet():
     resume, _ = _resume(FakeCloud())
     resume.experience[0].bullets = [Bullet(text=bullet, original=bullet, changed=False)]
     resume.summary = f"{overview} {retold}"
-    assert any("repeats" in p for p in resume_writer._summary_problems(retold, [bullet], with_bank(), SDET_JOB, [bullet]))
+    assert any("retells" in p for p in summary_writer.sentence_problems(retold, [bullet], with_bank(), SDET_JOB, [bullet]))
     final_check.check_resume(resume, with_bank(), SDET_JOB)
     assert resume.summary == overview
+
+
+def _summary_calls(llm):
+    return [c for c in llm.calls if c["system"] == summary_writer.SYSTEM]
+
+
+def test_the_summary_is_written_after_the_bullets_and_sees_the_page_and_the_whole_career():
+    llm = FakeCloud(bullets={"CH01": ("R1", "Developed reusable Java API automation for microservices with REST Assured and "
+                                            "JUnit 5 (fictional).")})
+    resume, review = _resume(llm)
+    call, = _summary_calls(llm)
+    assert resume.summary == " ".join(s["text"] for s in GOOD_SUMMARY)            # whole paragraph, as written
+    page, other = call["user"].split("VERIFIED RECORDS NOT ON THE PAGE")
+    assert "[CH01] Contoso Health: Developed reusable Java API automation" in page.split("ALREADY ON THE PAGE")[1]
+    assert all(e.company in page and e.title in page for e in with_bank().experience)
+    assert re.search(r"\[no ID\] [^\n]*184 seconds", call["user"])                  # a measurement with conditions: not citable
+    assert "SUMMARY" not in llm.calls[0]["user"] and "summary" not in resume_writer._Answer.model_json_schema()["properties"]
+    assert review["writing"]["summary_records"] == [s["record_ids"] for s in GOOD_SUMMARY]
+
+
+def test_a_failing_summary_sentence_goes_back_with_the_reason_and_the_paragraph_is_rewritten():
+    bad = [{"text": "Developed reusable Java API automation for microservices using REST Assured and JUnit 5 (fictional).",
+            "record_ids": ["CH01"]},
+           {"text": "Cut release testing time by 70% for product teams (fictional).", "record_ids": ["CH02"]},
+           {"text": "Has a strong background in various kinds of testing work (fictional).", "record_ids": ["CH02"]},
+           {"text": "Knows the retail and payments systems this team builds and tests (fictional).", "record_ids": ["CH02"]}]
+    llm = FakeCloud(summary=[GOOD_SUMMARY + bad, GOOD_SUMMARY])
+    resume, review = _resume(llm)
+    first, second = _summary_calls(llm)
+    for reason in ("retells a bullet", "70", "vague", "no record shows retail, payments"):
+        assert reason in second["user"] and reason not in first["user"]
+    assert resume.summary == " ".join(s["text"] for s in GOOD_SUMMARY)
+    assert {b["text"] for b in bad} <= {c["line"] for c in review["writing"]["checks"]}
+
+
+def test_a_summary_that_never_holds_up_falls_back_to_your_lines_and_says_so():
+    llm = FakeCloud(summary=[{"text": "Expert in everything with 30 years at 12 companies.", "record_ids": ["CH01"]}])
+    resume, review = _resume(llm)
+    assert len(_summary_calls(llm)) == summary_writer.ATTEMPTS
+    assert resume.summary_source == "profile_evidence" and "30 years" not in resume.summary
+    assert any("Professional Summary" in w for w in review["warnings"])
+
+
+def test_career_wording_is_not_mistaken_for_a_result_a_number_or_a_new_claim():
+    profile = with_bank()
+    support = [r.text for r in profile.experience_bank]
+    check = lambda text: summary_writer.sentence_problems(text, support, profile, SDET_JOB, [])
+    assert check("API testing grew from data checks into Java automation used daily toward each release (fictional).") == []
+    assert not any("metric" in p for p in check("Performance questions are answered with k6 experiments rather than opinions."))
+    assert check("Moved from data checks at one employer to automation for services at another (fictional).") == []
+    assert check("Finds the cause of failures, which suits a payments team with customers to protect (fictional).") == []
+    assert any("domain" in p for p in check("Finds the cause of failures in payments systems (fictional)."))
+    assert any("metric" in p for p in check("Performance questions were answered for 45 product teams with experiments."))

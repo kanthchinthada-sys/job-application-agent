@@ -1,4 +1,3 @@
-import { GapReviewPanel } from '../gap-review-panel';
 import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -6,12 +5,11 @@ import { RouterLink } from '@angular/router';
 import { Api, ApiError } from '../../api';
 import { Job, RequirementEvidence, Requirements } from '../../models';
 
-/** The posting's requirements and supporting records, with a separate review form for suggested evidence. */
+/** The posting's requirements and the records that support each one. */
 @Component({
   selector: 'app-match-tab',
-  imports: [FormsModule, RouterLink, GapReviewPanel],
+  imports: [FormsModule, RouterLink],
   template: `
-    <app-gap-review-panel [jobId]="job().id" (changed)="load(job().id)" />
     <div class="card" data-testid="match">
       @if (error(); as e) {
         <div class="msg bad">{{ e }}</div>

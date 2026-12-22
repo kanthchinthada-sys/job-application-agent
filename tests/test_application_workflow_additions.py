@@ -5,56 +5,6 @@ import pytest
 from app import job_search
 
 
-@pytest.mark.parametrize("from_bank", [False, True])
-def test_related_draft_stays_unverified_until_the_user_confirms_it(client, profile_data, make_job, fake_llm, from_bank):
-    owner = profile_data["experience"][0]["company"]
-    source = "Validated Kubernetes workload readiness and investigated application logs during deployment checks."
-    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
-                                      "status": "verified", "text": source}]
-    client.put("/profile", json=profile_data).raise_for_status()
-    job = make_job(title="Cloud Engineer", description="Required skills:\n- Serverless",
-                   required_skills=["Serverless"], preferred_skills=[])
-    gap = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()[0]
-    url = f"/experience-gaps/{gap['id']}"
-    proposal = ("If confirmed: Validated Kubernetes workload readiness during deployment checks and cross-checked "
-                "application logs from the serverless processing path.")
-    fake_llm.answer = {"text": source, "review_bullet": proposal}
-    draft = client.post(f"{url}/draft").raise_for_status().json()
-    record = client.post(f"{url}/bank-review").raise_for_status().json()
-    assert record["id"] == draft["record_id"] and record["status"] == "unverified"
-    assert record["owner"] == owner and record["text"] == proposal
-    revised = ("If confirmed: Investigated application logs from the serverless processing path alongside "
-               "Kubernetes workload readiness checks during deployment.")
-    fake_llm.queue = [
-        {"text": source, "review_bullet": "If confirmed: Used serverless tools to investigate application logs "
-                                         "during routine Kubernetes workload readiness and deployment checks."},
-        {"text": source, "review_bullet": revised},
-    ]
-    rewrite = client.post(f"{url}/draft", params={"again": True, "owner": owner}).raise_for_status().json()
-    assert "Lead with the contribution" in fake_llm.calls[-1]["user"]
-    assert rewrite["record_id"] == record["id"] and rewrite["review_text"] == revised
-    assert client.post(f"{url}/bank-review").raise_for_status().json()["text"] == revised
-    bank = client.get("/profile").json()["experience_bank"]
-    assert [(r["id"], r["text"]) for r in bank] == [("EX01", source), (record["id"], revised)]
-    assert client.get(f"/jobs/{job['id']}/requirements").json()["rows"][0]["strength"] == "transferable"
-    text = revised.removeprefix("If confirmed: ")
-    if from_bank:
-        status_path = f"/profile/bank/{record['id']}"
-        stale = client.patch(status_path, json={"status": "verified", "expected_text": proposal})
-        assert stale.status_code == 409
-        saved = client.patch(status_path, json={"status": "verified", "expected_text": revised}).raise_for_status().json()
-        assert saved["id"] == record["id"] and saved["text"] == text
-    else:
-        confirm = {"owner": owner, "text": revised, "confirmed": True}
-        assert client.post(f"{url}/confirm", json=confirm).status_code == 409
-        saved = client.post(f"{url}/confirm", json={**confirm, "text": text}).raise_for_status().json()
-        assert saved["record_id"] == record["id"]
-    bank = client.get("/profile").json()["experience_bank"]
-    verified = next(r for r in bank if r["id"] == record["id"])
-    assert verified["status"] == "verified" and verified["text"] == text
-    assert client.get(f"/jobs/{job['id']}/requirements").json()["rows"][0]["strength"] == "direct"
-
-
 def test_technical_gap_review_creates_an_append_only_resume(client, profile_data, make_job, fake_llm):
     import json
 
@@ -94,27 +44,6 @@ def test_technical_gap_review_creates_an_append_only_resume(client, profile_data
     assert client.post(url, json=body).json()["record_id"] == approved.json()["record_id"]
     client.app.state.preparer.wait()
     assert len(client.get(f"/applications/{app['id']}/documents").json()) == len(docs)
-
-
-def test_review_proposal_does_not_invent_how_an_ai_model_was_hosted(client, profile_data, make_job, fake_llm):
-    owner = profile_data["experience"][0]["company"]
-    source = "Compared Claude responses through AWS Bedrock while reviewing unfamiliar code paths and missing regression cases."
-    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "experience",
-                                      "status": "verified", "text": source}]
-    client.put("/profile", json=profile_data).raise_for_status()
-    job = make_job(title="AI Engineer", description="Required skills:\n- Gemini",
-                   required_skills=["Gemini"], preferred_skills=[])
-    gap = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()[0]
-    good = ("If confirmed: Reviewed unfamiliar code paths and missing regression cases by comparing "
-            "Gemini responses with Claude responses from AWS Bedrock.")
-    fake_llm.queue = [
-        {"text": source, "review_bullet": "If confirmed: Compared Gemini through AWS Bedrock while "
-                                         "reviewing unfamiliar code paths and missing regression cases with Claude."},
-        {"text": source, "review_bullet": good},
-    ]
-    saved = client.post(f"/experience-gaps/{gap['id']}/draft").raise_for_status().json()
-    assert "runs through another named platform" in fake_llm.calls[-1]["user"]
-    assert saved["review_text"] == good
 
 
 def test_submitted_versions_and_scoped_edits_survive_new_drafts(client, profile_data, make_job):
@@ -266,64 +195,11 @@ def test_the_ai_writes_the_gap_line_at_the_best_fitting_employer(client, profile
     assert client.post(f"/experience-gaps/{gap['id']}/draft").json()["draft_text"] == d["draft_text"]
     assert len(fake_llm.calls) == 2
     bank = client.get("/profile").json()["experience_bank"]
-    assert [(r["status"], r["text"]) for r in bank if "Cypress" in r["text"]] == [
-        ("unverified", "If confirmed: " + d["draft_text"]),
-    ]
+    assert not any("Cypress" in r["text"] for r in bank)           # only a suggestion: nothing is saved yet
     done = client.post(f"/experience-gaps/{gap['id']}/confirm",
                        json={"owner": d["draft_owner"], "text": d["draft_text"], "confirmed": True})
     assert done.status_code == 200, done.text
     assert any(r["text"] == d["draft_text"] for r in client.get("/profile").json()["experience_bank"])
-
-
-@pytest.mark.parametrize("skill", ["Scikit-Learn", "PyTorch"])
-def test_ml_gap_can_offer_and_use_a_related_bullet_without_claiming_the_tool(client, profile_data, make_job, fake_llm, skill):
-    owner = profile_data["projects"][0]["name"]
-    source = "Performed model evaluation on a labeled dataset to compare predictions with expected job classification labels."
-    profile_data["experience_bank"] = [{"id": "EX01", "owner": owner, "owner_kind": "project",
-                                      "text": source, "status": "verified"}]
-    client.put("/profile", json=profile_data).raise_for_status()
-    job = make_job(title="ML Engineer", description=f"Required skills:\n- {skill}", required_skills=[skill], preferred_skills=[])
-    gap, = client.get("/experience-gaps", params={"job_id": job["id"]}).raise_for_status().json()
-    fake_llm.answer = {"text": source, "review_bullet": ""}
-    url = f"/experience-gaps/{gap['id']}"
-    drafted = client.post(f"{url}/draft", params={"again": True}).raise_for_status().json()
-    assert len(fake_llm.calls) == 1
-    assert drafted["draft_is_related"] and drafted["draft_text"] == source and drafted["draft_owner"] == owner
-    body = {"owner": owner, "text": source, "confirmed": True, "related": True}
-    stale = client.post(f"{url}/confirm", json={**body, "text": f"Trained a model using {skill} for job classification."})
-    assert stale.status_code == 409
-    saved = client.post(f"{url}/confirm", json=body).raise_for_status().json()
-    client.app.state.preparer.wait()
-    assert saved["record_id"] == "EX01"
-    docs = client.get(f"/applications/{saved['application_id']}/documents").json()
-    assert any(source in doc["content"] for doc in docs if doc["kind"] == "resume")
-    assert client.get("/experience-gaps", params={"job_id": job["id"]}).json()[0]["id"] == gap["id"]
-    assert client.post(f"{url}/confirm", json=body).raise_for_status().json()["record_id"] == "EX01"
-    client.app.state.preparer.wait()
-    assert len(client.get(f"/applications/{saved['application_id']}/documents").json()) == len(docs)
-
-
-@pytest.mark.parametrize("blank", [False, True])
-def test_an_unusable_ai_gap_draft_gets_a_finished_unverified_example(client, profile_data, make_job, fake_llm, blank):
-    from app import bank
-
-    client.put("/profile", json=profile_data).raise_for_status()
-    job = make_job(title="SDET", description="- Cypress", required_skills=["Cypress"], preferred_skills=[])
-    gap, = client.get("/experience-gaps", params={"job_id": job["id"]}).json()
-    owner = profile_data["experience"][0]["company"]
-    fake_llm.answer = {} if blank else {
-        "owner": owner, "text": "Tested Cypress on {workflow} to verify [result] and detect regressions before releases.",
-        "based_on": [], "why": "",
-    }
-    url = f"/experience-gaps/{gap['id']}"
-    draft = client.post(f"{url}/draft", params={"again": True, "owner": owner}).raise_for_status().json()
-    assert len(fake_llm.calls) == 2 and "FIX:" in fake_llm.calls[-1]["user"]
-    assert draft["draft_owner"] == owner and "Cypress" in draft["draft_text"]
-    assert not bank.has_unfilled_details(draft["draft_text"])
-    record = client.post(f"{url}/bank-review").raise_for_status().json()
-    assert record["status"] == "unverified" and record["text"] == bank.REVIEW_PREFIX + draft["draft_text"]
-    report = client.get(f"/jobs/{job['id']}/requirements").raise_for_status().json()
-    assert report["rows"][0]["strength"] != "direct"
 
 
 def test_testing_practices_are_matched_to_verified_work_and_clear_stale_gaps(client, profile_data, make_job):

@@ -131,9 +131,10 @@ def run(llm: LLMClient, cases_path: Path = CASES, profile_path: Path = PROFILE, 
 
 def prompts() -> dict[str, str]:
     """Every system prompt the app sends to a model."""
-    from app import cover_letter, resume_writer
+    from app import cover_letter, resume_writer, summary_writer
     return {
         "resume_writer": resume_writer.SYSTEM,
+        "summary_writer": summary_writer.SYSTEM,
         "resume_writer_repair": resume_writer.REPAIR,
         "extraction": extraction.SYSTEM_PROMPT,
         "drafting": drafting.SYSTEM_PROMPT,

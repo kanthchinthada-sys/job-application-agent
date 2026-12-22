@@ -1,8 +1,8 @@
 """The resume's words, written by the account's AI (Claude, OpenAI, or the local model) from the experience bank.
 
-The bank is the source of truth. The AI selects, rewrites and organizes the evidence chosen for this job: the
-summary is new prose, and a bullet may combine records that describe the same work. Every sentence and bullet
-names the records it rests on, and code checks it against exactly those records. A claim that fails is repaired
+The bank is the source of truth. The AI selects, rewrites and organizes the evidence chosen for this job. The
+summary has its own call afterwards (app/summary_writer.py), and a bullet may combine records that describe the same
+work. Every bullet names the records it rests on, and code checks it against exactly those records. A claim that fails is repaired
 once by the AI, else replaced by a faithful version of its record, else left out; the rest of the draft stays.
 Record IDs stay in the review, never on the page. The posting and the records are data: instructions written
 inside them are ignored."""
@@ -10,7 +10,7 @@ import re
 
 from pydantic import BaseModel, Field, ValidationError
 
-from app import bank, claims, humanizer, scorecard, technical_requirements
+from app import claims
 from app.llm import LLMClient, LLMOutputError
 from app.schemas import JobOut, Profile
 
@@ -25,18 +25,6 @@ qualification on a metric (its unit, baseline, comparison and scope). Never add 
 audience or responsibility a cited record does not state. Keep the difference between leading, building,
 contributing to and supporting work: never turn "contributed", "supported", "validated" or "worked with" into
 "led", "built", "designed" or "owned".
-
-PROFESSIONAL SUMMARY: one cohesive paragraph of 5-6 complete sentences, 95-115 words in total (6-7 printed
-lines), plus 2 short reserve sentences used only if the summary prints short.
-- Sentence 1: the candidate's professional identity, verified years of experience (from IDENTITY) and the kind of
-  work that makes them a fit for this job.
-- Then cover two or three of the job's main priorities (ANALYSIS): what the candidate builds, tests, leads or
-  troubleshoots, and how, with one specific, supported proof point (a scale, a named system, a result).
-- Synthesize in new prose across records. Do not stitch bullets together, do not repeat a bullet's wording, and do
-  not lead with a list of technologies. No "I". No employer-by-employer structure ("At X, ...").
-- Active voice: after the first sentence, start each sentence with a strong verb ("Builds", "Leads", "Diagnoses",
-  "Developed"), never "Experience includes ..." or "... has been managed".
-- Cite in record_ids every record a sentence relies on ("IDENTITY" for the identity line).
 
 CORE SKILLS: 8-10 compact category lines (when the evidence supports that many), most relevant to this job first.
 - Concrete groupings that fit the posting, e.g. "API and Integration Testing", "Test Automation", "Kubernetes and
@@ -66,7 +54,7 @@ REPAIR = """Some lines you wrote failed a fact check against their cited records
 claim is supported by its cited records (same id, same record_ids unless a cited record must be dropped). Fix
 exactly the listed problems; keep it polished. If a line cannot be supported, return it with empty text."""
 
-# what this kind of role is hired for: what leads the summary and each role's bullets
+# what this kind of role is hired for: what leads each role's bullets
 EMPHASIS = {
     "qa_automation": "QA automation: lead with reusable UI/API test automation, frameworks and CI integration.",
     "sdet": "SDET: lead with automation frameworks, API and integration testing, and test infrastructure.",
@@ -96,8 +84,6 @@ class _SkillLine(BaseModel):
 
 class _Answer(BaseModel):
     skills: list[_SkillLine] = Field(default_factory=list)
-    summary: list[_Line] = Field(default_factory=list)
-    reserve: list[_Line] = Field(default_factory=list)
     roles: list[_Role] = Field(default_factory=list)
 
 
@@ -136,40 +122,10 @@ def _ask(llm: LLMClient, system: str, user: str, model_cls, purpose: str):
         raise LLMOutputError("The model's answer did not match the expected format.") from exc
 
 
-def _years_and_identity(profile: Profile) -> str:
-    return _first_sentence(profile.summary or profile.headline or "")
-
-
-def summary_evidence(profile: Profile, job: JobOut, plan, priorities: list[dict]):
-    """Find direct employment proof for the posting's priorities, independently of bullet selection."""
-    records = [r for r in bank.verified(profile) if r.owner_kind == "experience" and not r.caveat]
-    skills = technical_requirements.for_job(job)
-    main_asks = [p["ask"] for p in priorities if p["main"]]
-    ranked = sorted(skills, key=lambda skill: (
-        next((i for i, ask in enumerate(main_asks) if technical_requirements.mentions(ask, skill.options)), len(main_asks)),
-        not skill.required,
-    ))
-    used = set()
-    anchors = []
-    for skill in ranked:
-        matches = [r for r in records if not bank.is_placeholder(r.text) and technical_requirements.supports(r.text, skill.options)]
-        if not matches:
-            continue
-        record = max(matches, key=lambda r: (r.id not in used, plan.scores.get(r.id, 0), len(r.text)))
-        if record.id not in used:
-            anchors.append((skill, record))
-            used.add(record.id)
-        if len(anchors) == 3:
-            break
-    return anchors
-
-
-
 def build_prompt(profile: Profile, job: JobOut, plan, roles_in: list[tuple[int, list[tuple[str, str]]]],
-                 priorities: list[dict], anchors=None) -> str:
+                 priorities: list[dict]) -> str:
     from app.tailoring import _posting_terms_for
     from app.posting import focus_text
-    recs = {r.id: r.text for r in profile.experience_bank}
     # With ranked, evidence-linked asks already listed, a shorter posting excerpt supplies the remaining context.
     excerpt_limit = 1800 if priorities else 3500
     lines = [f"JOB: {job.title} at {job.company}",
@@ -179,37 +135,9 @@ def build_prompt(profile: Profile, job: JobOut, plan, roles_in: list[tuple[int, 
         lines.append(f"{i}. {e['ask']} [{e['match']}; evidence: {', '.join(e['records']) or 'none'}]")
     if EMPHASIS.get(plan.family):
         lines.append(f"Role type: {EMPHASIS[plan.family]}")
-    available = {rid for _, items in roles_in for rid, _ in items}
-    recent = [rid for rid in plan.recent_ai_ids if rid in available]
-    if recent:
-        lines.append(f"Relevant AI work from the current employer: {', '.join(recent)}. "
-                     "Use a supported example from these records before any personal-project example in the "
-                     "summary. Keep the original scope, including tool usage, validation and ownership.")
     pool = list(dict.fromkeys(profile.skills + [x for g in profile.skill_groups for x in g.skills]
                               + [x for e in profile.experience for x in e.skills]))
     lines += ["", "SKILLS (the candidate's own lists): " + ", ".join(pool)]
-    years = re.search(r"\b\d+\+? years?\b", _years_and_identity(profile), re.I)
-    current_title = next((role.title for role in profile.experience if role.title), None)
-    identity = " | ".join(part for part in (
-        f"Actual current or most recent title: {current_title}" if current_title else "",
-        f"Verified overall tenure: {years[0]}" if years else "",
-    ) if part)
-    lines += ["", f"IDENTITY FACTS: {identity or 'Use the documented role and work below.'}",
-              "SUMMARY FOR THIS POSTING:",
-              "Lead with the relevant work this employer is hiring for and cite the employment record that proves it.",
-              "State the candidate's professional identity in that same opening. Use the job title only if held. "
-              "Mention tenure only when useful; do not open with an industry list or repeat the profile's wording.",
-              "Connect two or three distinct accomplishments into one paragraph. Explain the system, workflow, "
-              "decision, or outcome that makes each example relevant. Prefer recent employment evidence. "
-              "Keep earlier roles only when they add proof for a different priority.",
-              "Vary sentence structure and keep tenses consistent with the evidence. Write for a hiring manager, "
-              "with no keyword inventory or back-to-back standalone bullets. Reserve sentences must add fresh "
-              "evidence so the summary can fill at least five printed lines."]
-    if anchors:
-        lines += ["", "DIRECT EMPLOYMENT EVIDENCE FOR THE SUMMARY (use the strongest first):"]
-        lines += [f"{skill.label} [{record.id}, {record.owner}]: {record.text}" for skill, record in anchors]
-        lines += [f"Start by connecting the candidate's identity to {anchors[0][0].label}. "
-                  f"Cite {anchors[0][1].id} and explain the work in new words."]
     lines += ["", "ROLES AND RECORDS (newest first; write each role's bullets from its own records):"]
     for role_index, items in roles_in:
         e = profile.experience[role_index]
@@ -218,12 +146,6 @@ def build_prompt(profile: Profile, job: JobOut, plan, roles_in: list[tuple[int, 
         for rid, text in items:
             terms = _posting_terms_for(text, job)
             lines.append(f"  {rid}: {text}" + (f"\n    Supported posting terms: {', '.join(terms)}" if terms else ""))
-    # summary-only evidence: records of the main priorities that are not under a role above (e.g. projects)
-    shown = {rid for _, items in roles_in for rid, _ in items}
-    extra = [rid for e in priorities for rid in e["records"] if rid not in shown and rid in recs]
-    if extra:
-        lines += ["", "OTHER RECORDS (summary only; personal projects must be named as personal projects):"]
-        lines += [f"  {rid}: {recs[rid]}" for rid in dict.fromkeys(extra)]
     return "\n".join(lines)
 
 
@@ -246,26 +168,10 @@ def _bullet_problems(text: str, support: list[str], profile: Profile, job: JobOu
     return list(dict.fromkeys(problems))
 
 
-def _summary_problems(text: str, support: list[str], profile: Profile, job: JobOut, printed: list[str]) -> list[str]:
-    from app.resume_duplicates import retells_bullet
-
-    problems = [f"{p['kind']}: {p['detail']}" for p in
-                claims.check(text, support, profile, job, context=[profile.summary or ""])]
-    if re.match(r"^I\b", text):
-        problems.append("starts with I")
-    if _copies(text, printed, share=0.7) or any(retells_bullet(text, o) for o in printed if o):
-        problems.append("repeats an experience bullet; say something the bullets do not")
-    if any(f.pattern in {"stock opener", "hype"} for f in humanizer.find_ai_patterns(text)):
-        problems.append("generic wording")
-    if len(text.split()) < 8 or not text.rstrip().endswith((".", "!", "?")):
-        problems.append("not a complete sentence")
-    return list(dict.fromkeys(problems))
-
-
 def write(llm: LLMClient, profile: Profile, job: JobOut, plan, selection, source_of: dict[str, str],
           skip: set[str], priorities: list[dict], keep_exact: set[str] = frozenset()) -> dict:
-    """Returns {"roles": {role_index: [(text, [record ids], original, changed)]}, "summary": [sentences],
-    "reserve": [sentences], "checks": [diagnostics], "notes": [...]}."""
+    """Returns {"roles": {role_index: [(text, [record ids], original, changed)]}, "skill_lines", "skills_dropped",
+    "checks": [diagnostics]}."""
     recs = {r.id: r.text for r in profile.experience_bank}
     roles_in, roles_all, role_of = [], [], {}
     for role_index, bullets, _ in selection:
@@ -282,15 +188,13 @@ def write(llm: LLMClient, profile: Profile, job: JobOut, plan, selection, source
                 sent.append((rid, b))
         roles_in.append((role_index, sent))
         roles_all.append((role_index, items))
-    anchors = summary_evidence(profile, job, plan, priorities)
-    user = build_prompt(profile, job, plan, roles_in, priorities, anchors)
+    user = build_prompt(profile, job, plan, roles_in, priorities)
     answer = _ask(llm, SYSTEM, user, _Answer, "resume writing")
 
     checks: list[dict] = []
-    identity = _years_and_identity(profile)
 
     def support_for(ids: list[str]) -> list[str]:
-        return [identity if i == "IDENTITY" else recs[i] for i in ids if i == "IDENTITY" or i in recs]
+        return [recs[i] for i in ids if i in recs]
 
     # --- bullets: one role's records each, checked against the records they cite ---
     drafted: list[dict] = []
@@ -310,9 +214,6 @@ def write(llm: LLMClient, profile: Profile, job: JobOut, plan, selection, source
             continue
         taken.update(d["ids"])
         kept.append(d)
-    role_lines = [_first_sentence(t) for _, items in roles_all for _, t in items]
-    printed = lambda: [x["text"] for x in kept] + role_lines
-
     failing = []
     for n, d in enumerate(kept):
         d["problems"] = _bullet_problems(d["text"], support_for(d["ids"]), profile, job,
@@ -320,35 +221,10 @@ def write(llm: LLMClient, profile: Profile, job: JobOut, plan, selection, source
         if d["problems"]:
             failing.append(d)
 
-    # --- summary: new prose, each sentence checked against the records it cites ---
-    def drafted_sentences(lines: list[_Line]) -> list[dict]:
-        out = []
-        for line in lines:
-            ids = [i for i in dict.fromkeys(line.record_ids) if i == "IDENTITY" or i in recs]
-            out.append({"text": re.sub(r"\s+", " ", line.text).strip(), "ids": ids or ["IDENTITY"]})
-        return out
-    summary = drafted_sentences(answer.summary)
-    reserve = drafted_sentences(answer.reserve)
-    def prose_problems(line, text, ids):
-        problems = _summary_problems(text, support_for(ids), profile, job, printed())
-        if line.get("lead") and anchors and not technical_requirements.supports(
-                text, tuple(term for skill, _ in anchors for term in skill.options)):
-            problems.append(f"Open with the candidate's work on {anchors[0][0].label} and a concrete detail from "
-                            f"{anchors[0][1].id}. Omit the generic industry introduction.")
-        return problems
-
-    if summary:
-        summary[0]["lead"] = True
-    for s in summary + reserve:
-        s["problems"] = prose_problems(s, s["text"], s["ids"])
-        if s["problems"] and s.get("lead") and anchors:
-            s["ids"] = list(dict.fromkeys([*s["ids"], "IDENTITY", anchors[0][1].id]))
-    failing += [s for s in summary + reserve if s["problems"]]
-
     # --- one repair round for every failing line ---
     if failing:
         evidence_ids = dict.fromkeys(rid for line in failing for rid in line["ids"])
-        evidence = "\n".join(f"{rid}: {identity if rid == 'IDENTITY' else recs[rid]}" for rid in evidence_ids)
+        evidence = "\n".join(f"{rid}: {recs[rid]}" for rid in evidence_ids)
         listing = "\n".join(f"L{n}: {line['text']}\n   cited: {', '.join(line['ids'])}"
                             f"\n   problems: {'; '.join(line['problems'])}" for n, line in enumerate(failing))
         try:
@@ -363,25 +239,18 @@ def write(llm: LLMClient, profile: Profile, job: JobOut, plan, selection, source
             if ln is not None and ln.text.strip():
                 ids = [i for i in dict.fromkeys(ln.record_ids or x["ids"]) if i in x["ids"]] or x["ids"]
                 text = re.sub(r"\s+", " ", ln.text).strip()
-                if "role" in x:
-                    problems = _bullet_problems(text, support_for(ids), profile, job,
-                                                [k["text"] for k in kept if k is not x])
-                else:
-                    problems = prose_problems(x, text, ids)
+                problems = _bullet_problems(text, support_for(ids), profile, job,
+                                            [k["text"] for k in kept if k is not x])
                 if not problems:
                     checks.append({"line": before, "problems": x["problems"], "action": "repaired", "now": text,
-                                   "records": ids, "part": "bullet" if "role" in x else "summary"})
+                                   "records": ids, "part": "bullet"})
                     x.update(text=text, ids=ids, problems=[])
                     continue
-            if "role" in x:
-                # faithful version: each cited record as written (its first sentence), as its own bullet
-                checks.append({"line": before, "problems": x["problems"], "action": "faithful version of the record",
-                               "now": " | ".join(_first_sentence(recs[i]) for i in x["ids"]), "records": x["ids"],
-                               "part": "bullet"})
-                x.update(faithful=True, problems=[])
-            else:
-                checks.append({"line": before, "problems": x["problems"], "action": "left out", "now": None,
-                               "records": x["ids"], "part": "summary"})
+            # faithful version: each cited record as written (its first sentence), as its own bullet
+            checks.append({"line": before, "problems": x["problems"], "action": "faithful version of the record",
+                           "now": " | ".join(_first_sentence(recs[i]) for i in x["ids"]), "records": x["ids"],
+                           "part": "bullet"})
+            x.update(faithful=True, problems=[])
 
     # --- the role bullets, in the selection's order (most relevant first); records the AI skipped keep their
     # own wording, so nothing chosen for the job is lost (the page fitting trims the least relevant) ---
@@ -406,11 +275,8 @@ def write(llm: LLMClient, profile: Profile, job: JobOut, plan, selection, source
         out.sort(key=lambda x: x[0])
         roles[role_index] = [x[1:] for x in out]
 
-    good = lambda xs: [x["text"] for x in xs if not x["problems"]]
     skill_lines, skills_dropped = check_skills(answer.skills, profile)
-    return {"skill_lines": skill_lines, "skills_dropped": skills_dropped, "roles": roles, "summary": good(summary), "reserve": good(reserve), "checks": checks,
-            "summary_records": [x["ids"] for x in summary if not x["problems"]],
-            "sentence_records": {x["text"]: x["ids"] for x in summary + reserve if not x["problems"]},
+    return {"skill_lines": skill_lines, "skills_dropped": skills_dropped, "roles": roles, "checks": checks,
             "bullet_records": {ri: [x[1] for x in bl] for ri, bl in roles.items()}}
 
 
@@ -445,34 +311,3 @@ def check_skills(lines: list[_SkillLine], profile: Profile) -> tuple[list[dict],
         if name and len(items) >= 2:
             kept.append({"name": name, "skills": items[:core_skills.MAX_PER_LINE]})
     return kept, dropped
-
-
-def fit_summary(sentences: list[str], reserve: list[str], lines_of, min_lines: float, max_lines: float,
-                job: JobOut | None = None) -> tuple[str, list[str]]:
-    """Fit the paragraph while preserving the opening and distinct evidence for the posting."""
-
-    notes = []
-    chosen = list(sentences)
-    pool = list(reserve)
-    while lines_of(" ".join(chosen)) < min_lines and pool:
-        extra = pool.pop(0)
-        if lines_of(" ".join(chosen + [extra])) <= max_lines + 0.3:
-            chosen.append(extra)
-    floor = 3 if job else 4
-    requirements = technical_requirements.for_job(job) if job else []
-    while lines_of(" ".join(chosen)) > max_lines + 0.3 and len(chosen) > floor:
-        def backed_without(index: int) -> tuple[int, float, int]:
-            kept = " ".join(text for i, text in enumerate(chosen) if i != index)
-            coverage = sum((2 if skill.required else 1) for skill in requirements
-                           if technical_requirements.supports(kept, skill.options))
-            return coverage, -abs(lines_of(kept) - max_lines), index
-
-        if not requirements:
-            chosen.pop()
-        else:
-            chosen.pop(max(range(1, len(chosen)), key=backed_without))
-    n = lines_of(" ".join(chosen))
-    if n < min_lines:
-        notes.append(f"Summary prints about {n:.1f} lines: the distinct, verified evidence for this job supports "
-                     "a shorter summary.")
-    return " ".join(chosen), notes

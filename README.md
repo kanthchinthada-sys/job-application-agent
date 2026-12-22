@@ -98,8 +98,12 @@ If the local AI is not running, the header shows "AI offline" with how to reconn
   - **Job & skill match:** each requirement with direct evidence, related experience or a gap; open one to see the
     employer and experience record behind it, or add what you have with "I have …".
   - **Activity & notes:** notes with a visible saved state, and status changes and document versions in date order.
-  Previewing a saved document and checking its generation progress use saved data. **Job & skill match** can
-  draft missing-skill suggestions separately from document generation.
+  The **ATS match** card at the top of **Documents** shows the score before you create anything: every tool the
+  posting asks for that your verified records show is added automatically. Select a gap to get a suggested bullet at
+  the employer where it fits best, then add it if you did that work, ask for another, or mark it as not your
+  experience. A suggestion stays out of your experience bank until you add it, and adding it doesn't write a résumé:
+  create or update the résumé when you're done, and the score is measured on the new version.
+  Previewing a saved document and checking its generation progress use saved data.
   **Resume only** and **Cover letter only** let you generate a single document. Expand **AI usage for this run**
   to see provider-reported tokens and the number of model calls. Claude uses shorter prompts, smaller output
   limits on focused edits, and a five-minute cache for repeated résumé instructions where the model supports it.
@@ -140,8 +144,8 @@ works (rules instead of AI for reading postings; your own wording for resumes an
 2. **Find jobs**: enter a job title, pick a country and a date range. The app searches free job sources and
    shows matching postings, newest first. Returning to Find jobs restores the tab's filters and results.
    A new tab can recover the workspace's last completed free search without calling the job sources again.
-3. **Prepare application** saves the result and opens the workspace. Use **Documents** to generate a résumé
-   and cover letter, and **Job & skill match** to review the posting against your experience.
+3. **Prepare application** saves the result and opens the workspace with your ATS match and any gaps. Use **Documents** to
+   go through the gaps and generate a résumé and cover letter, and **Job & skill match** to review the posting against your experience.
    **Apply in employer portal** opens a separate tab when a direct link is available.
 4. Found a job somewhere else? **Add job**: paste its link and description. Title, company, location and
    skills are read from the posting.
@@ -369,6 +373,10 @@ File > Print > Save as PDF. How it stays honest (`app/tailoring.py`):
   skills and description); skills the job asks for are listed first.
 - The selected bullets keep your wording by default. Setting `JOB_AGENT_EXACT_LINES=off` enables
   AI rewording with checks against each original bullet.
+- With Claude or OpenAI, the summary has its own AI call after the bullets are final (`app/summary_writer.py`). It
+  sees the posting, your whole career and the printed bullets, and makes the case for you in this role without retelling
+  a bullet. Each sentence is checked against the records it cites and sent back with the reason if it fails (up to three
+  drafts). If too little holds up, the summary is built from your own lines and the review says so.
 - The summary starts with your professional identity and adds grounded, role-relevant sentences to fill at
   least six printed lines when there is enough distinct evidence. Each sentence is checked against its source
   records, and the app measures the result in Chromium when it is available. Your own evidence
@@ -540,6 +548,7 @@ app/
   drafting.py      cover letters / screening answers + honesty checks + revise loop
   humanizer.py     AI-writing pattern detection and style rules
   tailoring.py     tailored resume: bullet selection, verified rewording, summary
+  summary_writer.py  the Professional Summary by Claude or OpenAI, written after the bullets
   resume_render.py printable resume page
   ats.py           ATS keyword scoring with evidence and gaps
   importers.py     Greenhouse / Lever / Ashby public API readers

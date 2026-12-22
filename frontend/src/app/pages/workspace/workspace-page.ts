@@ -43,10 +43,6 @@ type Tab = 'documents' | 'match' | 'activity' | 'interview';
             @for (s of statusChoices(); track s) { <option [value]="s" [selected]="s === a.status">{{ pretty(s) }}</option> }
           </select>
         </div>
-        @if (job()?.pending_technical_gaps && current() !== 'match') {
-          <button class="link-btn" type="button" (click)="go('match')">
-            Review {{ job()!.pending_technical_gaps }} technical gap suggestions</button>
-        }
         @if (statusMsg(); as m) { <div class="msg bad">{{ m }}</div> }
         @if (a.submission_confirmation) { <div class="small muted">Confirmation: {{ a.submission_confirmation }}</div> }
         @if (a.submitted_resume_id || a.submitted_cover_letter_id) {

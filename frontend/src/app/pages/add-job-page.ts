@@ -1,4 +1,3 @@
-import { GapReviewPanel } from './gap-review-panel';
 import { Component, inject, OnDestroy, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -17,7 +16,7 @@ type Field = 'title' | 'company' | 'location' | 'skills';
 const UNKNOWN_COMPANY = 'Unknown company';
 @Component({
   selector: 'app-add-job-page',
-  imports: [FormsModule, MsgBox, GapReviewPanel],
+  imports: [FormsModule, MsgBox],
   template: `
     <div class="card">
       <h2>Add a job</h2>
@@ -72,10 +71,6 @@ const UNKNOWN_COMPANY = 'Unknown company';
     @if (added(); as a) {
       <div class="card" data-testid="added-job">
         <h2>Check the details</h2>
-        @if (a.job.pending_technical_gaps && aiState() !== 'pending') {
-          <app-gap-review-panel [jobId]="a.job.id"
-            [requirementsKey]="a.job.required_skills.join('|') + '/' + a.job.preferred_skills.join('|')" />
-        }
         @if (aiState() === 'pending') {
           <div class="msg info" data-testid="ai-pending">The local AI is checking the highlighted fields in the background.
             You can correct them now: anything you change is kept, even if the AI answers later.</div>

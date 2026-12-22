@@ -11,7 +11,7 @@ from app.resume_duplicates import repeats_recognition, same_accomplishment
 from app.schemas import BankRecord, JobOut, Profile
 
 
-_ON_RESUME = {"bullet", "skills", "mention"}
+ON_RESUME = {"bullet", "skills", "mention"}
 Placement = Literal["bullet", "skills", "mention", "verified", "profile", "transferable", "gap"]
 
 
@@ -98,7 +98,7 @@ def _options(resume, records: list[BankRecord], terms: tuple[str, ...], printed)
 
 def _counts(rows: list[Requirement], required: bool) -> Counts:
     group = [row for row in rows if row.required == required]
-    return Counts(total=len(group), covered=sum(r.placement in _ON_RESUME for r in group),
+    return Counts(total=len(group), covered=sum(r.placement in ON_RESUME for r in group),
                   demonstrated=sum(r.placement == "bullet" for r in group))
 
 
@@ -148,11 +148,45 @@ def analyze(resume: tailoring.TailoredResume, profile: Profile, job: JobOut) -> 
     return Coverage(score=score, required=required, preferred=preferred, rows=rows)
 
 
+def empty_resume(profile: Profile) -> tailoring.TailoredResume:
+    """Your roles and projects with nothing written yet: what the posting asks for, before the first résumé."""
+    return tailoring.TailoredResume(
+        name=profile.full_name, headline=None, contact={}, summary="", summary_source="", skills=[], projects=[
+            {"name": p.name, "description": "", "skills": []} for p in profile.projects],
+        experience=[tailoring.Role(company=e.company, title=e.title, location=e.location, start_date=e.start_date,
+                                   end_date=e.end_date, bullets=[], omitted=0) for e in profile.experience],
+        education=[], certifications=[], achievements=[])
+
+
+def missing_records(profile: Profile, job: JobOut, selected: list[str], limit: int = 8) -> list[str]:
+    """The fewest verified records that show every backed technical requirement the selected ones don't show yet,
+    required skills first: what you have is on the résumé without having to pick it."""
+    records = {r.id: r for r in bank.verified(profile)}
+    chosen = [records[rid].text for rid in selected if rid in records]
+    open_ = [skill for skill in technical_requirements.for_job(job)
+             if not any(technical_requirements.supports(text, skill.options) for text in chosen)]
+    blank = empty_resume(profile)
+    usable = [r for r in records.values() if not r.caveat and r.id not in selected and _destination(blank, r)
+              and not repeats_recognition(r.text, profile.experience)
+              and not any(same_accomplishment(r.text, text) for text in chosen)]
+    shows = {r.id: {i for i, skill in enumerate(open_) if technical_requirements.supports(r.text, skill.options)}
+             for r in usable}
+    picked: list[str] = []
+    left = set(range(len(open_)))
+    while left and len(picked) < limit:
+        best = max(shows, key=lambda rid: sum(2 if open_[i].required else 1 for i in shows[rid] & left), default=None)
+        if best is None or not shows[best] & left:
+            break
+        picked.append(best)
+        left -= shows.pop(best)
+    return picked
+
+
 def ats_report(coverage: Coverage) -> ats.ATSReport:
     matched, evidenced, gaps = [], [], []
     for row in coverage.rows:
         keyword = ats.Keyword(keyword=row.keyword, weight=2 if row.required else 1, evidence=row.evidence)
-        if row.placement in _ON_RESUME:
+        if row.placement in ON_RESUME:
             matched.append(keyword)
         elif row.placement in {"verified", "profile"}:
             evidenced.append(keyword)

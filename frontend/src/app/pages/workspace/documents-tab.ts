@@ -11,6 +11,7 @@ import { ApplyPlan } from '../apply-plan';
 import { HandoffPanel } from '../handoff-panel';
 import { AutoApplyPanel } from './auto-apply';
 import { LetterView } from './letter-view';
+import { MatchCard } from './match-card';
 import { ResumeView } from './resume-view';
 import { SectionEditor } from './section-editor';
 
@@ -21,7 +22,7 @@ export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter
  *  Opening this tab only reads what is saved: it never calls the model. */
 @Component({
   selector: 'app-documents-tab',
-  imports: [FormsModule, DatePipe, DecimalPipe, MsgBox, ResumeView, LetterView, HandoffPanel, ApplyPlan, SectionEditor, AutoApplyPanel],
+  imports: [FormsModule, DatePipe, DecimalPipe, MsgBox, ResumeView, LetterView, HandoffPanel, ApplyPlan, SectionEditor, AutoApplyPanel, MatchCard],
   template: `
     @if (excerpt(); as j) {
       <div class="card" data-testid="excerpt">
@@ -36,10 +37,13 @@ export const KIND_LABEL: Record<Kind, string> = { resume: 'Resume', cover_letter
       </div>
     }
 
+    <app-match-card [applicationId]="application().id" [refresh]="matchKey()" [working]="starting() || anyRunning()"
+                    (update)="generate(['resume'])" />
+
     <div class="card" data-testid="generation">
       @if (loaded() && !hasAny() && !anyRunning()) {
         <h3 style="margin-top:0">No documents yet</h3>
-        <p class="hint">Generate the documents you need. You can leave this page and return while they’re being written.</p>
+        <p class="hint">Go through the gaps above first if you like, then create your documents. You can leave this page while they’re being written.</p>
         <div class="actions">
           <button class="primary" type="button" data-testid="generate-both" [disabled]="starting()" (click)="generate()">
             Generate resume and cover letter</button>
@@ -178,6 +182,7 @@ export class DocumentsTab {
   protected readonly excerpt = signal<Job | null>(null);
   protected readonly fullDescription = signal('');
   protected readonly refreshing = signal(false);
+  private readonly postingRead = signal(0);
   protected readonly question = signal('');
   protected readonly answering = signal(false);
   protected readonly answerEdits = new Map<number, string>();
@@ -187,6 +192,8 @@ export class DocumentsTab {
 
   protected readonly anyRunning = computed(() => ['queued', 'running'].includes(this.prep()?.state ?? ''));
   protected readonly hasAny = computed(() => this.kinds.some(k => this.latest(k)));
+  /** The match is read again when there is a new résumé version or a fuller posting. */
+  protected readonly matchKey = computed(() => `${this.latest('resume')?.id ?? ''}/${this.postingRead()}`);
   protected readonly answers = computed(() => {
     const seen = new Set<string>();
     return this.docs().filter(d => d.kind === 'screening_answer').sort((a, b) => b.version - a.version)
@@ -333,6 +340,7 @@ export class DocumentsTab {
     this.refreshing.set(true);
     try {
       await this.api.refreshJob(j.id);
+      this.postingRead.update(n => n + 1);
       await this.checkExcerpt();
       this.msg.set({ kind: 'ok', text: 'Full posting read. Generate the documents to use it.' });
     } catch (e) {
@@ -345,6 +353,7 @@ export class DocumentsTab {
   async saveDescription(j: Job) {
     try {
       await this.api.updateJob(j.id, { description: this.fullDescription().trim() });
+      this.postingRead.update(n => n + 1);
       this.excerpt.set(null);
       this.msg.set({ kind: 'ok', text: 'Description saved. Generate the documents to use it.' });
     } catch (e) {

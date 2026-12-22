@@ -8,7 +8,8 @@ from app.dependencies import llm as account_llm
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from app import drafting, layout, repository, resume_match, resume_pdf_review, resume_render, tailoring
+from app import (bank, drafting, layout, match_view, repository, resume_match, resume_pdf_review, resume_render, selection,
+                 tailoring)
 from app.errors import ConflictError, NotFoundError
 from app.dependencies import get_connection
 from typing import Literal
@@ -53,7 +54,8 @@ def _make_draft(conn, llm, application_id: int, kind: str, question: str = "", p
     if kind == "resume":
         from app import gap_review
 
-        coverage_ids = ()
+        approved = gap_review.approved_record_ids(conn, job.id)
+        coverage_ids: tuple[str, ...] = ()
         latest = next((doc for doc in repository.list_documents(conn, application_id) if doc.kind == "resume"), None)
         if latest:
             try:
@@ -65,12 +67,32 @@ def _make_draft(conn, llm, application_id: int, kind: str, question: str = "", p
                            if row.placement == "verified" and row.options]
                 missing.sort(key=lambda row: not row.required)
                 coverage_ids = tuple(dict.fromkeys(row.options[0].record_id for row in missing))[:6]
-        content, review = tailoring.tailor(llm, profile, job, plan=plan,
-                                           confirmed_gap_ids=gap_review.approved_record_ids(conn, job.id),
+        if bank.verified(profile):
+            # every tool the posting asks for that your records show goes in, without picking it by hand
+            plan, coverage_ids = _cover_backed_tools(profile, job, plan, approved, coverage_ids)
+        content, review = tailoring.tailor(llm, profile, job, plan=plan, confirmed_gap_ids=approved,
                                            coverage_record_ids=coverage_ids)
         return repository.add_document(conn, application_id, "resume", "", content, "ai", llm.model, review)
     text, draft_review = drafting.draft(llm, profile, job, kind, question, plan=plan, legacy=legacy)
     return repository.add_document(conn, application_id, kind, question, text, "ai", llm.model, draft_review.model_dump())
+
+
+def _cover_backed_tools(profile, job, plan, approved: tuple[str, ...], coverage_ids: tuple[str, ...]):
+    """The evidence plan plus the records it needs so no backed tool is missing. A few rounds, because adding a record
+    can push another one out."""
+    usable = tailoring._usable_skills(job)
+    if plan is None or approved or coverage_ids:
+        plan = selection.plan(profile, usable, tuple(dict.fromkeys((*approved, *coverage_ids))))
+    room = 10
+    for _ in range(3):
+        chosen = [rid for ids in plan.selected.values() for rid in ids]
+        missing = [rid for rid in resume_match.missing_records(profile, job, chosen, room) if rid not in coverage_ids]
+        if not missing:
+            break
+        room -= len(missing)
+        coverage_ids = (*coverage_ids, *missing)
+        plan = selection.plan(profile, usable, tuple(dict.fromkeys((*approved, *coverage_ids))))
+    return plan, coverage_ids
 
 
 class PrepareRequest(BaseModel):
@@ -94,6 +116,13 @@ def preparation_status(application_id: Id, request: Request):
     """How far the background preparation got: idle, queued, running (with the step), done or failed.
     Reading it never calls the model."""
     return preparer(request).get(application_id)
+
+
+@router.get("/applications/{application_id}/match", response_model=match_view.MatchView,
+            responses={404: {"description": "Application or profile not found"}})
+def application_match(application_id: Id, conn: Conn):
+    """The ATS match for this application, the tools that go on the résumé by themselves, and the gaps. No AI."""
+    return match_view.build(conn, application_id)
 
 
 @router.get("/applications/{application_id}/documents", response_model=list[DocumentOut])
