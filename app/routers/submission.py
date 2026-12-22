@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, StringConstraints
 
-from app import auto_apply, repository, resume_render, submission
+from app import auto_apply, repository, resume_looks, resume_render, submission
 from app.dependencies import db_path, get_connection
 from app.errors import ConflictError, NotFoundError
 from app.schemas import ApplicationOut, ApplicationStatus, ApplicationUpdate, DocumentOut
@@ -193,4 +193,5 @@ def latest_cover_letter(application_id: Id, conn: Conn):
     app = repository.get_application(conn, application_id)
     profile = repository.get_profile(conn)
     contact = profile.contact.model_dump(mode="json")
-    return resume_render.render_letter(doc.content, profile.full_name, contact, app.job_title, app.company)
+    return resume_render.render_letter(doc.content, profile.full_name, contact, app.job_title, app.company,
+                                       look=resume_looks.for_letter(conn, application_id))

@@ -1,6 +1,7 @@
 """Render a tailored resume (JSON) as a printable HTML page in the user's own resume style.
 
-Layout follows the user's resume: serif font, large bold name, contact line joined by " | ", a heavy rule,
+The content and its order are the same for everyone; the design comes from ``resume.look`` (app/resume_looks.py), which
+restyles the original layout: serif font, large bold name, contact line joined by " | ", a heavy rule,
 bold upper-case section headings, "Company | Location" with right-aligned dates, bold title, bullet list,
 "Recognition:" under the role it belongs to, headed skill groups, plain certification lines.
 
@@ -12,6 +13,7 @@ import re
 from datetime import datetime
 from html import escape
 
+from app import resume_looks
 from app.tailoring import TailoredResume
 
 
@@ -47,7 +49,7 @@ _BROWSER_TOOLBAR_CSS = """
 
 def render(resume: TailoredResume, job_title: str, company: str, download_url: str | None = None) -> str:
     c = resume.contact
-    contact = " | ".join(escape(x) for x in [c.get("email"), c.get("phone"), *[_short_link(u) for u in c.get("links", [])]] if x)
+    contact = " | ".join(f"<span>{escape(x)}</span>" for x in [c.get("email"), c.get("phone"), *[_short_link(u) for u in c.get("links", [])]] if x)
 
     if resume.skill_groups:
         skills = "".join(f"<p class='skill'><b>{escape(g['name'])}:</b> {escape(', '.join(g['skills']))}</p>"
@@ -60,8 +62,8 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
         recognition = f"<p class='recog'><b>Recognition:</b> {escape(r.recognition)}</p>" if r.recognition else ""
         page_break = " start-page" if i > 0 and i == resume.page_break_before_role else ""
         return f"""<div class="role{page_break}">
-          <div class="line"><b>{where}</b><b>{_month(r.start_date)} - {_month(r.end_date)}</b></div>
-          <div><b>{escape(r.title)}</b></div>
+          <div class="line"><b>{where}</b><b class="when">{_month(r.start_date)} - {_month(r.end_date)}</b></div>
+          <div class="title"><b>{escape(r.title)}</b></div>
           <ul>{"".join(f"<li>{escape(b.text)}</li>" for b in r.bullets)}</ul>{recognition}
         </div>"""
 
@@ -119,6 +121,7 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
   .compact p.skill {{ margin-bottom: 2px; }}
   .compact li {{ margin-bottom: 0; }}
   .compact .role {{ margin-bottom: 5px; }}
+  {resume_looks.css(resume.look)}
   h2, .line, .role > div:not(.line) {{ break-after: avoid; page-break-after: avoid; }}  /* headings stay with their text */
   li, p.skill {{ break-inside: avoid; page-break-inside: avoid; }}
   {_BROWSER_TOOLBAR_CSS}
@@ -134,11 +137,11 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
   <span>Tailored for <b>{escape(job_title)}</b> at <b>{escape(company)}</b>.</span>
   <span>{actions}</span></div>
 {_sheet(f'''<div class="smart-justify" data-print-width="7.3in" contenteditable="{'false' if download_url else 'true'}" spellcheck="true">
-<h1>{escape(resume.name)}</h1>
-<div class="contact">{contact}</div>
+<div class="head"><h1>{escape(resume.name)}</h1>
+<div class="contact">{contact}</div></div>
 <hr class="rule">
 <h2>Professional Summary</h2><p class="resume-summary">{escape(resume.summary)}</p>
-<h2>Core Skills</h2>{skills}
+<h2>Core Skills</h2><div class="skills">{skills}</div>
 {experience_heading}Professional Experience</h2>{roles}
 {f'<h2>Projects</h2>{projects}' if projects else ''}
 {f'<h2>Education</h2>{education}' if education else ''}
@@ -232,9 +235,9 @@ def _sheet(content: str) -> str:
 
 
 def render_letter(text: str, name: str, contact: dict, job_title: str, company: str,
-                  export_url: str | None = None) -> str:
+                  export_url: str | None = None, look: str | None = None) -> str:
     """A cover letter page in the same style as the resume (for printing / uploading as PDF)."""
-    contact_line = " | ".join(escape(x) for x in [contact.get("email"), contact.get("phone"),
+    contact_line = " | ".join(f"<span>{escape(x)}</span>" for x in [contact.get("email"), contact.get("phone"),
                                                   *[_short_link(u) for u in contact.get("links", [])]] if x)
     paragraphs = "".join(f"<p>{escape(p)}</p>" for p in text.split("\n\n"))
     paragraphs = paragraphs.replace("\n", "<br>")
@@ -248,10 +251,12 @@ def render_letter(text: str, name: str, contact: dict, job_title: str, company: 
   body {{ font: 11pt/1.4 "Times New Roman", Times, serif; color:#000; max-width: 6.9in; margin: 24px auto; }}
   h1 {{ font-size: 22pt; margin: 0 0 2px; }} .contact {{ font-size: 10pt; }}
   hr.rule {{ border: 0; border-top: 2.5px solid #000; margin: 4px 0 18px; }}
+  {resume_looks.css(look)}
+  body {{ font-size: {'11pt' if not look or look.startswith('times/') else '10.2pt'}; line-height: 1.4; }}
   p {{ margin: 0 0 10px; text-align: left; }}
   {_BROWSER_TOOLBAR_CSS}
 </style></head><body>
 {toolbar}
-{_sheet(f'''<div class="smart-justify" data-print-width="6.9in"><h1>{escape(name)}</h1><div class="contact">{contact_line}</div><hr class="rule">
+{_sheet(f'''<div class="smart-justify" data-print-width="6.9in"><div class="head"><h1>{escape(name)}</h1><div class="contact">{contact_line}</div></div><hr class="rule">
 {paragraphs}</div>''')}
 </body></html>"""

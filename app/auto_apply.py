@@ -443,7 +443,7 @@ def _attachments(conn, application_id: int, plan: ApprovedPlan) -> dict[str, dic
             if plan.contact.get(key):
                 contact[key] = plan.contact[key]
         html = resume_render.render_letter(letter.content, plan.contact.get("full_name", profile.full_name), contact,
-                                           app.job_title, app.company)
+                                           app.job_title, app.company, look=resume.look)
         pdfs["cover_letter"] = f"Cover-Letter-v{letter.version}-{letter.id}.pdf", _pdf_bytes(html)
     return {kind: {"name": name, "mimeType": "application/pdf", "buffer": data}
             for kind, (name, data) in pdfs.items()}

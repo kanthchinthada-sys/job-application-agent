@@ -8,7 +8,7 @@ from app.dependencies import llm as account_llm
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from app import (bank, drafting, layout, match_view, repository, resume_match, resume_pdf_review, resume_render, selection,
+from app import (bank, drafting, layout, match_view, repository, resume_looks, resume_match, resume_pdf_review, resume_render, selection,
                  tailoring)
 from app.errors import ConflictError, NotFoundError
 from app.dependencies import get_connection
@@ -71,7 +71,7 @@ def _make_draft(conn, llm, application_id: int, kind: str, question: str = "", p
             # every tool the posting asks for that your records show goes in, without picking it by hand
             plan, coverage_ids = _cover_backed_tools(profile, job, plan, approved, coverage_ids)
         content, review = tailoring.tailor(llm, profile, job, plan=plan, confirmed_gap_ids=approved,
-                                           coverage_record_ids=coverage_ids)
+                                           coverage_record_ids=coverage_ids, look=resume_looks.current(conn))
         return repository.add_document(conn, application_id, "resume", "", content, "ai", llm.model, review)
     text, draft_review = drafting.draft(llm, profile, job, kind, question, plan=plan, legacy=legacy)
     return repository.add_document(conn, application_id, kind, question, text, "ai", llm.model, draft_review.model_dump())
@@ -201,7 +201,8 @@ def print_resume(document_id: Id, conn: Conn):
             contact = profile.contact.model_dump(mode="json")
             return HTMLResponse(resume_render.render_letter(doc.content, profile.full_name, contact,
                                                             app.job_title, app.company,
-                                                            export_url=f"/documents/{doc.id}/export"))
+                                                            export_url=f"/documents/{doc.id}/export",
+                                                            look=resume_looks.for_letter(conn, app.id)))
     if doc.kind != "resume":
         return HTMLResponse(_text_page(doc.content, f"{_KIND_NAME.get(doc.kind, 'Document')} · {app.job_title} at "
                                                     f"{app.company}"))

@@ -22,15 +22,17 @@ def _compact(text: str) -> str:
 
 
 def check(data: bytes, resume: TailoredResume, coverage: resume_match.Coverage) -> PdfCheck:
-    text = _compact(resume_import.extract_text("resume.pdf", data))
+    raw = resume_import.extract_text("resume.pdf", data)
     issues = []
-    if not text:
-        issues.append("The PDF does not contain extractable text.")
-
     headings = ["Professional Summary", "Core Skills", "Professional Experience"]
     headings.extend(title for title, entries in (("Projects", resume.projects), ("Education", resume.education),
                     ("Certifications and Professional Development", resume.certifications),
                     ("Achievements", resume.achievements)) if entries)
+    # some looks print headings in title case: only a line of its own counts, not the same words inside a sentence
+    titles = {h.casefold() for h in headings}
+    text = _compact("\n".join(line.upper() if _compact(line).casefold() in titles else line for line in raw.splitlines()))
+    if not text:
+        issues.append("The PDF does not contain extractable text.")
     heading_pattern = r"(?<!\w)(" + "|".join(re.escape(title.upper()) for title in headings) + r")(?!\w)"
     heading_hits = list(re.finditer(heading_pattern, text))
     found_headings = list(dict.fromkeys(hit[0] for hit in heading_hits))

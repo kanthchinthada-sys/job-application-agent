@@ -148,6 +148,7 @@ class TailoredResume(BaseModel):
     achievements: list[str]
     print_layout: Literal["standard", "compact"] | None = None
     page_break_before_role: int | None = None
+    look: str | None = None               # the design it prints in (app/resume_looks.py); None: the original one
 
 
 def place_added_bullets_later(resume: TailoredResume, added_ids: set[str]) -> None:
@@ -1727,7 +1728,8 @@ def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut,
 
 
 def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
-           confirmed_gap_ids: tuple[str, ...] = (), coverage_record_ids: tuple[str, ...] = ()) -> tuple[str, dict]:
+           confirmed_gap_ids: tuple[str, ...] = (), coverage_record_ids: tuple[str, ...] = (),
+           look: str | None = None) -> tuple[str, dict]:
     """plan: the shared job analysis (app/selection.plan) when the caller already made it."""
     from app import metrics
     shared_plan = plan
@@ -1966,6 +1968,7 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
         education=[e.model_dump(mode="json") for e in profile.education],
         certifications=profile.certifications,
         achievements=profile.achievements,
+        look=look,
     )
     lap("fact checks (bullets + summary)")
     from app import resume_match

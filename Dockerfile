@@ -18,9 +18,11 @@ COPY requirements-app.txt .
 RUN pip install -r requirements-app.txt
 
 # Headless Chromium for résumé PDFs (page measurement and printing), plus Liberation Serif: the same letter widths
-# as Times New Roman, the résumé font, so a résumé fits its pages here exactly as it does on a Mac.
+# as Times New Roman and Arial, so a résumé fits its pages here as it does on a Mac. Carlito and URW (P052, C059) stand in for
+# Trebuchet, Palatino and Georgia in the other résumé looks (app/resume_looks.py).
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-liberation fonts-dejavu-core \
+        fonts-crosextra-carlito fonts-urw-base35 \
     && python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
 

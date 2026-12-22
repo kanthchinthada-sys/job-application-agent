@@ -28,7 +28,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
-from app import database
+from app import database, resume_looks
 from app.auth import login_redirect
 from app.observability import logger
 
@@ -214,8 +214,21 @@ class AccountStore:
         if user.id not in self._ready:
             with self._lock:
                 database.init_db(path)
+                self._give_look(user, path)
                 self._ready.add(user.id)
         return path
+
+    def _give_look(self, user: User, path: Path) -> None:
+        """Accounts get consecutive résumé looks from this installation's random start, so no two are alike."""
+        with self._conn() as c:
+            c.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('resume_look_start', ?)",
+                      (str(resume_looks.random_start()),))
+        conn = database.connect(path)
+        try:
+            resume_looks.assign(conn, int(self._meta("resume_look_start")) + user.id - 1)
+            conn.commit()
+        finally:
+            conn.close()
 
     def _meta(self, key: str) -> str | None:
         with self._conn() as c:
@@ -301,6 +314,7 @@ class AccountStore:
                 src.close()
                 dst.close()
             database.init_db(target)                  # any newer tables
+            self._give_look(user, target)
             with self._conn() as c:
                 c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('legacy_claimed_by', ?)", (str(user.id),))
             self.setup_code_file.unlink(missing_ok=True)          # one use only

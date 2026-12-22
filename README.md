@@ -385,6 +385,10 @@ File > Print > Save as PDF. How it stays honest (`app/tailoring.py`):
 - Core Skills groups evidenced tools and practices by category, ranked against the posting. It includes relevant
   supporting skills shown in your work alongside direct matches. The review shows the requirement and any
   verified records behind each listed skill.
+- **Every user's resume looks different** (`app/resume_looks.py`). The sections, wording and reading order are the same
+  for everyone; the typeface, header, section borders, colour, bullets, employer lines and skill lines are the user's
+  own. Five accounts in a row on one installation differ in all of them. Separate installations start at a random one of
+  2,520 looks. A saved version keeps the look it was made with, and the cover letter matches its resume.
 - **Requirements → your experience → where it is on the resume** (Materials): every requirement of the posting,
   whether your records meet it fully, partly or not at all (what is shown and what is missing), and for each
   record the employer and bullet number it printed at, or that it was cut to fit two pages. People-skill lines
@@ -550,6 +554,7 @@ app/
   tailoring.py     tailored resume: bullet selection, verified rewording, summary
   summary_writer.py  the Professional Summary by Claude or OpenAI, written after the bullets
   resume_render.py printable resume page
+  resume_looks.py  each user's own resume design (typeface, header, borders, colour, bullets)
   ats.py           ATS keyword scoring with evidence and gaps
   importers.py     Greenhouse / Lever / Ashby public API readers
   preferences.py   title and location checks against your preferences

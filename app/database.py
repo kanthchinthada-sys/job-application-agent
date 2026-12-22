@@ -16,6 +16,8 @@ Design notes
 import sqlite3
 from pathlib import Path
 
+from app import resume_looks
+
 SCHEMA = """
 -- One row only: the profile is a single JSON document owned by the user.
 CREATE TABLE IF NOT EXISTS profile (
@@ -158,6 +160,12 @@ CREATE TABLE IF NOT EXISTS ai_settings (
     updated_at TEXT NOT NULL
 );
 
+-- The design this workspace's résumés print in (app/resume_looks.py)
+CREATE TABLE IF NOT EXISTS resume_look (
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    number INTEGER NOT NULL
+);
+
 -- Append-only history: every status change is recorded with its timestamp.
 CREATE TABLE IF NOT EXISTS application_events (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -190,6 +198,7 @@ def init_db(db_path: Path) -> None:
             conn.execute("ALTER TABLE jobs ADD COLUMN technical_skills_override INTEGER NOT NULL DEFAULT 0")
         if "employer_apply_url" not in columns:
             conn.execute("ALTER TABLE jobs ADD COLUMN employer_apply_url TEXT")
+        resume_looks.ensure(conn)
         conn.commit()
     finally:
         conn.close()
