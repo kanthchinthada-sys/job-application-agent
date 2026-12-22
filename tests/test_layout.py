@@ -132,3 +132,17 @@ def test_background_resume_keeps_review_when_using_browser_measurements(client, 
     review = doc["review"]
     assert review["layout"]["measured"] and review["layout"]["printed_pages"] == 2
     assert isinstance(review["final_check"]["problems"], list)
+
+
+def test_a_strict_resume_that_is_a_little_too_long_loses_only_what_it_must(monkeypatch):
+    from app.schemas import Profile
+    resume = big_resume(roles=(12, 8), project=3, groups=8, skills_per_group=4)
+    profile = Profile.model_validate({
+        "full_name": resume.name, "resume_settings": {"strict_layout": True, "min_bullets": [4, 3]},
+        "experience": [r.model_dump(include={"company", "title", "start_date", "end_date"}) for r in resume.experience]})
+    room = layout.estimate_lines(resume) - 3                      # overflows by three lines
+    monkeypatch.setattr(layout, "render_pdf", lambda r, inspect_summary: (r, 5))
+    monkeypatch.setattr(layout, "_pdf_pages", lambda r: 2 if layout.estimate_lines(r) <= room else 3)
+    report = layout.fit_strict(resume, profile, lambda r: r)
+    assert report["fits"] and 1 <= len(report["removed_bullets"]) <= 2
+    assert sum(len(role.bullets) for role in resume.experience) >= 18

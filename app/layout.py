@@ -9,6 +9,7 @@ import math
 import re
 from io import BytesIO
 
+from app import resume_looks
 from app.errors import ConflictError
 
 CHARS_PER_LINE = 112        # full-width paragraph (summary, skills)
@@ -16,36 +17,38 @@ CHARS_PER_BULLET_LINE = 108  # bullets are indented
 LINES_PER_PAGE = 54.5       # estimated lines per page when no browser can measure (cautious)
 
 
-def _lines(text: str, width: int) -> int:
+def _lines(text: str, width: float) -> int:
     return max(1, math.ceil(len(text) / width))
 
 
 def estimate_lines(resume) -> float:
+    wide = resume_looks.line_width(getattr(resume, "look", None))
+    chars, bullet_chars = CHARS_PER_LINE * wide, CHARS_PER_BULLET_LINE * wide
     total = 2.1 + 1 + 0.9                                    # name, contact line, rule
-    total += 1.6 + _lines(resume.summary, CHARS_PER_LINE)    # heading + summary
+    total += 1.6 + _lines(resume.summary, chars)    # heading + summary
     total += 1.6
     for g in resume.skill_groups or [{"name": "", "skills": resume.skills}]:
-        total += _lines(f"{g['name']}: " + ", ".join(g["skills"]), CHARS_PER_LINE) + 0.25
+        total += _lines(f"{g['name']}: " + ", ".join(g["skills"]), chars) + 0.25
     total += 1.6
     for r in resume.experience:
         total += 2 + 0.55                                    # company/dates line, title, gap
-        total += sum(_lines(b.text, CHARS_PER_BULLET_LINE) + 0.08 for b in r.bullets)
+        total += sum(_lines(b.text, bullet_chars) + 0.08 for b in r.bullets)
         if r.recognition:
-            total += _lines("Recognition: " + r.recognition, CHARS_PER_LINE) + 0.15
+            total += _lines("Recognition: " + r.recognition, chars) + 0.15
     if resume.projects:
         total += 1.6
         for p in resume.projects:
             total += 1 + 0.55
             items = p.get("highlights") or [p.get("description", "")]
-            total += sum(_lines(h, CHARS_PER_BULLET_LINE) + 0.08 for h in items)
+            total += sum(_lines(h, bullet_chars) + 0.08 for h in items)
             if p.get("skills"):
-                total += _lines("Tech: " + ", ".join(p["skills"]), CHARS_PER_BULLET_LINE)
+                total += _lines("Tech: " + ", ".join(p["skills"]), bullet_chars)
     if resume.education:
         total += 1.6 + 2 * len(resume.education)
     if resume.certifications:
         total += 1.6 + len(resume.certifications)
     if resume.achievements:
-        total += 1.6 + sum(_lines(a, CHARS_PER_LINE) for a in resume.achievements)
+        total += 1.6 + sum(_lines(a, chars) for a in resume.achievements)
     return total
 
 
@@ -61,6 +64,7 @@ MAX_PAGES = 2
 MIN_SUMMARY_LINES = 5
 MIN_SKILL_HEADINGS = 8
 MAX_PROJECT_POINTS = 5
+TRIM_STEPS = (1, 2, 4, 6, 8, 11, 15)    # estimated lines taken off, step by step, for a strict two-page resume
 SAFETY_LINES = 3                       # page breaks never fall exactly at the end of a page
 # Default minimum bullets per role, most recent first. Each user sets their own in profile.resume_settings.
 MIN_BULLETS = [6, 4, 3, 3, 2]
@@ -345,11 +349,14 @@ def fit_strict(resume, profile, render_html, scores=None, protect=None, allow_tr
     breaks = sorted(range(len(resume.experience)), key=lambda i: abs(i - len(resume.experience) / 2))
     attempts = 0
     pages = 0
-    for trimmed in ((False, True) if allow_trim else (False,)):
+    # everything first; then a little less each time, so an overflow of two lines doesn't cost every spare bullet
+    full = estimate_lines(resume)
+    budgets = [None, *(full - less for less in TRIM_STEPS if full > less), 0] if allow_trim else [None]
+    for budget in budgets:
         candidate = resume.model_copy(deep=True)
         report = {"removed_bullets": [], "skills_left_out": []}
-        if trimmed:
-            report = fit(candidate, scores, budget_override=0,
+        if budget is not None:
+            report = fit(candidate, scores, budget_override=budget,
                          min_bullets=[floors.get((r.company, r.start_date), 0) for r in candidate.experience],
                          protect=protect, added_ids=added_ids)
         for style in ("standard", "compact"):

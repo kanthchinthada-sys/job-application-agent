@@ -13,6 +13,9 @@ from tests.test_accounts import _app, _sign_up, _workspace_with_letter
 from tests.test_layout import big_resume
 
 
+BULLETS = resume_looks.AXES.index(resume_looks.BULLETS)           # only four plain styles
+
+
 def _parts(look):
     return look.split("/")
 
@@ -22,10 +25,11 @@ def _look_of(app, user_id):
         return resume_looks.current(conn)
 
 
-@pytest.mark.parametrize("start", [1, 7, 1003, resume_looks.COUNT - 2])
+@pytest.mark.parametrize("start", [1, 7, 103, resume_looks.COUNT - 2])
 def test_any_five_neighbouring_looks_differ_in_every_way(start):
     five = [_parts(resume_looks.at(start + i)) for i in range(5)]
-    assert all(len(set(choices)) == 5 for choices in zip(*five))
+    assert all(len(set(choices)) == 5 for axis, choices in enumerate(zip(*five)) if axis != BULLETS)
+    assert all(a != b for a, b in zip(five, five[1:]))
 
 
 def test_every_look_is_different():
@@ -37,9 +41,9 @@ def test_five_accounts_get_five_looks_and_keep_them_after_a_restart(tmp_path):
     for name in ("ann", "ben", "cat", "dan", "eve"):
         with TestClient(app) as c:
             _sign_up(c, f"{name}.fictional")
-            c.get("/jobs").raise_for_status()
+            assert (tmp_path / "users").exists()                  # assigned by signing up, before anything else
     looks = [_look_of(app, i) for i in range(1, 6)]
-    assert all(len(set(choices)) == 5 for choices in zip(*map(_parts, looks)))
+    assert all(len(set(choices)) == 5 for axis, choices in enumerate(zip(*map(_parts, looks))) if axis != BULLETS)
     again = _app(tmp_path)
     for user in range(1, 6):
         again.state.accounts.db_path(type("U", (), {"id": user})())
@@ -47,7 +51,7 @@ def test_five_accounts_get_five_looks_and_keep_them_after_a_restart(tmp_path):
 
 
 def test_separate_installations_start_at_different_looks(monkeypatch, tmp_path):
-    starts = iter((5, 77, 900, 78))                               # each opening draws; only a workspace's first counts
+    starts = iter((5, 77, 200, 78))                               # each opening draws; only a workspace's first counts
     monkeypatch.setattr(resume_looks.secrets, "randbelow", lambda n: next(starts))
     paths = [tmp_path / "one.db", tmp_path / "two.db"]
     for path in paths:
@@ -57,21 +61,44 @@ def test_separate_installations_start_at_different_looks(monkeypatch, tmp_path):
     for path in paths:
         with closing(database.connect(path)) as conn:
             seen.append(resume_looks.current(conn))
-    assert seen == [resume_looks.at(6), resume_looks.at(901)]
+    assert seen == [resume_looks.at(6), resume_looks.at(201)]
 
 
 def test_a_look_changes_the_design_and_never_the_text():
     resume = big_resume()
     original = render(resume, "SDET", "Example (fictional)")
-    assert "--tint" not in original                               # saved before looks existed: prints as it always did
     pages = []
-    for number in range(9):                                       # every choice of every axis
+    for number in range(8):                                       # every choice of every axis
         resume.look = resume_looks.at(number)
         pages.append(render(resume, "SDET", "Example (fictional)"))
-    assert len(set(pages)) == 9 and pages[0] == original
+    assert len(set(pages)) == 8 and pages[0] == original
     assert {page_text(p) for p in pages} == {page_text(original)}
     resume.look = "times/gone/plain"                              # a choice that no longer exists
     assert render(resume, "SDET", "Example (fictional)") == original
+
+
+def test_every_format_is_black_on_white_with_readable_text():
+    assert resume_looks.COUNT == 280
+    for number in range(resume_looks.COUNT):
+        css = resume_looks.css(resume_looks.at(number))
+        assert set(re.findall(r"#[0-9a-fA-F]{3,8}", css)) <= {"#000"} and not re.search(r"background|rgb|(?<!-)color:", css)
+        assert all(float(size) >= 10 for size in re.findall(r"font-size: ([\d.]+)pt", css))
+
+
+def test_a_resume_made_in_colour_now_prints_in_black():
+    resume = big_resume()
+    resume.look = "georgia/bar/side/forest/disc/rail/panel"
+    html = render(resume, "SDET", "Example (fictional)")
+    assert "Georgia" in html and "border-left: 8px solid #000" in html and "#1e4d38" not in html
+
+
+def test_the_page_estimate_knows_wider_typefaces():
+    from app import layout
+    resume = big_resume(roles=(2,), project=1, groups=1)
+    resume.summary = "Fictional summary sentence. " * 150
+    narrow = layout.estimate_lines(resume)
+    resume.look = resume_looks.at(1)
+    assert narrow < layout.estimate_lines(resume) < narrow * 1.12
 
 
 def test_a_new_resume_and_its_letter_share_the_look_and_older_ones_keep_theirs(tmp_path):

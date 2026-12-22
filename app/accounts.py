@@ -149,9 +149,11 @@ class AccountStore:
                     if not c.execute("UPDATE invites SET used_by = ?, used_at = ? WHERE id = ? AND used_by IS NULL",
                                      (cur.lastrowid, _now(), row["id"])).rowcount:
                         raise PermissionError("That invite code was just used.")
-                return User(id=cur.lastrowid, username=username)
+                user = User(id=cur.lastrowid, username=username)
         except sqlite3.IntegrityError as exc:
             raise ValueError("That username is taken. Sign in instead, or choose another one.") from exc
+        self.db_path(user)                           # the workspace, with this account's own résumé format
+        return user
 
     # --- invites (signup = "invite") ---------------------------------------------------------------------
     def is_admin(self, user: User) -> bool:
@@ -219,7 +221,8 @@ class AccountStore:
         return path
 
     def _give_look(self, user: User, path: Path) -> None:
-        """Accounts get consecutive résumé looks from this installation's random start, so no two are alike."""
+        """This account's one résumé format, always the same: consecutive numbers from this installation's random
+        start, so neighbouring accounts never look alike."""
         with self._conn() as c:
             c.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('resume_look_start', ?)",
                       (str(resume_looks.random_start()),))

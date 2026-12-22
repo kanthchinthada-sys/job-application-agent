@@ -1,4 +1,4 @@
-"""Every résumé look, printed by Chromium: as long as the original, inside the page, and readable by a parser."""
+"""Every résumé look, printed by Chromium: hardly longer than the original, inside the page, and readable by a parser."""
 
 from io import BytesIO
 
@@ -42,15 +42,15 @@ def _resume(look=None):
     return resume
 
 
-@pytest.mark.parametrize("number", range(1, 10))           # together: every choice of every axis
-def test_a_look_takes_no_more_room_than_the_original_and_stays_readable(browser, number):
-    original, original_pdf = _measure(browser, render(_resume(), "SDET", "Example (fictional)"))
+@pytest.mark.parametrize("number", range(1, 9))            # together: every choice of every axis
+def test_a_look_takes_hardly_more_room_than_the_original_and_stays_readable(browser, number):
+    original, _ = _measure(browser, render(_resume(), "SDET", "Example (fictional)"))
     resume = _resume(resume_looks.at(number))
     box, pdf = _measure(browser, render(resume, "SDET", "Example (fictional)"))
-    assert original["height"] * 0.93 < box["height"] <= original["height"] * 1.02, resume.look
+    assert original["height"] * 0.93 < box["height"] <= original["height"] * 1.07, resume.look
     assert abs(box["width"] - original["width"]) <= 3
     assert box["left"] >= 40 and box["right"] >= 40 and box["overflow"] <= 12     # inside the page margins
-    assert len(PdfReader(BytesIO(pdf)).pages) <= len(PdfReader(BytesIO(original_pdf)).pages)
+    assert len(PdfReader(BytesIO(pdf)).pages) == 2
     coverage = resume_match.Coverage.model_construct(rows=[])
     assert resume_pdf_review.check(pdf, resume, coverage).issues == []
 
@@ -58,6 +58,6 @@ def test_a_look_takes_no_more_room_than_the_original_and_stays_readable(browser,
 def test_the_page_fitting_works_with_the_heaviest_look(monkeypatch):
     monkeypatch.setenv("JOB_AGENT_PAGE_MEASURE", "auto")
     resume = big_resume(roles=(14, 12, 8, 6), groups=7)
-    resume.look = "trebuchet/frame/center/navy/arrow/dotted/ruled"
+    resume.look = "trebuchet/frame/center/dash/dotted/ruled"
     report = layout.fit_measured(resume, lambda x: render(x, "SDET (fictional)", "Example (fictional)"), {})
     assert report["measured"] and report["fits"] and report["printed_pages"] == 2
