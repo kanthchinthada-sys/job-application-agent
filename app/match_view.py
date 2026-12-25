@@ -8,7 +8,7 @@ import sqlite3
 
 from pydantic import BaseModel, ValidationError
 
-from app import gap_review, repository, resume_match, technical_requirements
+from app import bank, gap_review, repository, resume_match, technical_requirements
 from app.freelance import RESUME_KINDS
 from app.resume_match import ON_RESUME, Coverage
 from app.tailoring import TailoredResume
@@ -61,6 +61,7 @@ def build(conn: sqlite3.Connection, application_id: int) -> MatchView:
         resume = TailoredResume.model_validate_json(latest.content) if latest else None
     except ValidationError:
         resume, latest = None, None
+    profile = bank.complete(profile)
     coverage = resume_match.analyze(resume or resume_match.empty_resume(profile), profile, job)
     backed = {"verified"} if resume else {"verified", "profile"}     # a listed skill is printed on the first résumé
     now = ON_RESUME if resume else backed

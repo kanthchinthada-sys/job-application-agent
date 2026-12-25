@@ -113,6 +113,10 @@ def line_width(look: str | None) -> float:
     return FONTS[_choices(look)[0]][2]
 
 
+def font_size(look: str | None) -> float:
+    return float(FONTS[_choices(look)[0]][1].removesuffix("pt"))
+
+
 def css(look: str | None) -> str:
     """Overrides for the original style sheet."""
     choices = _choices(look)

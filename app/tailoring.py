@@ -148,6 +148,7 @@ class TailoredResume(BaseModel):
     achievements: list[str]
     print_layout: Literal["standard", "compact"] | None = None
     page_break_before_role: int | None = None
+    print_spacing: dict | None = None      # opens the page up to end at the bottom of page two (layout.fill_pages)
     look: str | None = None               # the design it prints in (app/resume_looks.py); None: the original one
 
 
@@ -1590,22 +1591,88 @@ def _job_block(job: JobOut) -> str:
             f"What the posting asks for:\n{focus_text(job.description)}")
 
 
+def _draft(profile: Profile, job: JobOut, plan, selection, source_of: dict[str, str]) -> TailoredResume:
+    """The page as it would print with your original wording, to estimate its length."""
+    roles = [Role(company=profile.experience[i].company, title=profile.experience[i].title,
+                  start_date=profile.experience[i].start_date, end_date=profile.experience[i].end_date,
+                  recognition=profile.experience[i].recognition,
+                  bullets=[Bullet(text=b, original=b, changed=False, source_id=source_of.get(b)) for b in bullets],
+                  omitted=0)
+             for i, bullets, _ in selection]
+    if plan is not None:
+        skills, groups = sel.select_skills(profile, job, plan)
+    else:
+        skills, groups = order_skills(profile, job), [g.model_dump() for g in profile.skill_groups]
+    return TailoredResume(
+        name=profile.full_name, headline=profile.headline, contact={}, summary=profile.summary or "",
+        summary_source="own", skills=skills, skill_groups=groups, experience=roles,
+        projects=[p.model_dump(mode="json") for p in profile.projects],
+        education=[e.model_dump(mode="json") for e in profile.education],
+        certifications=profile.certifications, achievements=profile.achievements)
+
+
+FULL_PAGES = layout.MAX_PAGES * layout.PRINTED_LINES_PER_PAGE
+SPARE_LINES = 6                 # chosen on top of a full page: rewording shortens bullets, and the fitting can trim
+
+
+def _lines_missing(draft: TailoredResume) -> float:
+    """How many more lines the pages need. 0 when the chosen points already fill them."""
+    summary = max(0, SUMMARY_TARGET_LINES - layout._lines(draft.summary, layout.CHARS_PER_LINE))
+    missing = FULL_PAGES - layout.estimate_lines(draft) - summary
+    return missing + SPARE_LINES if missing > 0 else 0.0
+
+
+ROOMY_LINES = 12                # a gap this large takes more of your own words before it takes more spacing
+
+
+def use_the_room(resume: TailoredResume, profile: Profile) -> None:
+    """A short résumé has room for what is normally left out as less relevant: the rest of your skills, and the
+    sentences of your own summary when the tailored one is brief."""
+    from app.resume_duplicates import printed_bullets, repeats_point, repeats_recognition
+    if FULL_PAGES - layout.estimate_lines(resume) < ROOMY_LINES:
+        return
+    shown = {x.casefold() for g in resume.skill_groups for x in g["skills"]} | (
+        set() if resume.skill_groups else {x.casefold() for x in resume.skills})
+    pool = profile.skills + [x for g in profile.skill_groups for x in g.skills] + [x for e in profile.experience for x in e.skills]
+    rest = [x for x in {x.casefold(): x for x in reversed(pool)}.values() if x.casefold() not in shown][::-1]
+    if rest and resume.skill_groups:
+        half = (len(rest) + 1) // 2 if len(rest) > 10 else len(rest)
+        for name, items in (("Additional skills", rest[:half][:14]), ("Other tools and methods", rest[half:][:14])):
+            if items:
+                resume.skill_groups.append({"name": name, "skills": items})
+                resume.skills = list(dict.fromkeys([*resume.skills, *items]))
+    used = [*re.split(r"(?<=[.!?])\s+", resume.summary), *printed_bullets(resume)]
+    for sentence in re.split(r"(?<=[.!?])\s+", (profile.summary or "").strip()):
+        if layout._lines(resume.summary, layout.CHARS_PER_LINE) >= SUMMARY_TARGET_LINES - 1:
+            break
+        if (len(sentence.split()) >= 5 and not bank.is_placeholder(sentence)
+                and not any(repeats_point(sentence, other) for other in used)
+                and not repeats_recognition(sentence, resume.experience)):
+            resume.summary = f"{resume.summary} {sentence}".strip()
+            used.append(sentence)
+
+
+def _more_highlights(profile: Profile, selection, missing: float):
+    """Without an experience bank: the next most relevant points of each role, until the pages are full."""
+    from app.resume_duplicates import repeats_point
+    chosen = [(i, list(bullets), omitted) for i, bullets, omitted in selection]
+    pools = {i: [h for h in profile.experience[i].highlights if h not in bullets] for i, bullets, _ in chosen}
+    while missing > 0 and any(pools.values()):
+        for k, (i, bullets, omitted) in enumerate(chosen):
+            if missing > 0 and pools[i]:
+                text = pools[i].pop(0)
+                if not bank.is_placeholder(text) and not any(repeats_point(text, b) for b in bullets):
+                    bullets.append(text)
+                    chosen[k] = (i, bullets, max(0, omitted - 1))
+                    missing -= layout.bullet_lines(text)
+    return chosen
+
+
 def _prefit_drops(profile: Profile, job: JobOut, plan, selection, source_of: dict[str, str], added_ids: set[str]) -> set[str]:
     """Record ids of the bullets that won't fit on the pages, from the fast page estimate on your original wording
     (the same rules as the final, measured fit). The estimate is cautious, so this errs towards keeping."""
     try:
-        roles = [Role(company=profile.experience[i].company, title=profile.experience[i].title,
-                      start_date=profile.experience[i].start_date, end_date=profile.experience[i].end_date,
-                      bullets=[Bullet(text=b, original=b, changed=False, source_id=source_of.get(b)) for b in bullets],
-                      omitted=0)
-                 for i, bullets, _ in selection]
-        skills, groups = sel.select_skills(profile, job, plan)
-        draft = TailoredResume(
-            name=profile.full_name, headline=profile.headline, contact={}, summary=profile.summary or "",
-            summary_source="own", skills=skills, skill_groups=groups, experience=roles,
-            projects=[p.model_dump(mode="json") for p in profile.projects],
-            education=[e.model_dump(mode="json") for e in profile.education],
-            certifications=profile.certifications, achievements=profile.achievements)
+        draft = _draft(profile, job, plan, selection, source_of)
         records = {r.text: r.id for r in profile.experience_bank}
         for pr in draft.projects:
             pr["highlight_ids"] = [records.get(h) for h in pr.get("highlights", [])]
@@ -1625,6 +1692,10 @@ def _usable_skills(job: JobOut) -> JobOut:
 
     req, pref = technical_requirements.split(job)
     return job.model_copy(update={"required_skills": req, "preferred_skills": pref})
+
+
+SHORT_PROFILE = ("{what}: everything in this profile that can be used is already on the résumé. Add more points "
+                 "under each job in Profile, or confirm unconfirmed Experience Bank records, then generate again.")
 
 
 def enforce_strict_layout(resume: TailoredResume, profile: Profile, job: JobOut, scores=None, protect=None,
@@ -1732,7 +1803,11 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
            look: str | None = None) -> tuple[str, dict]:
     """plan: the shared job analysis (app/selection.plan) when the caller already made it."""
     from app import metrics
+    from app.llm import writes_whole_resume
+    cloud = writes_whole_resume(llm)                                # Claude or OpenAI with the account's key
     shared_plan = plan
+    # points saved under a job count like bank records, so a small bank never hides the rest of a career
+    profile = bank.complete(profile, without_bank=cloud)
     saved_profile = profile
     strict = profile.resume_settings.strict_layout
     lap = metrics.Lap("resume: ")
@@ -1741,12 +1816,16 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     warnings: list[str] = []
     plan = None
     source_of: dict[str, str] = {}          # bullet text -> bank record ID
+    short = 0.0                             # printed lines your saved experience can't fill
     keep_exact: set[str] = set()            # bullets with a caveat or wording just confirmed by the candidate
     priority_ids = tuple(dict.fromkeys((*confirmed_gap_ids, *coverage_record_ids)))
     added_ids = bank.added_record_ids(profile) | set(priority_ids)
     if bank.verified(profile):
         # Experience bank: choose the evidence for this job first, then write around it.
         plan = sel.plan(profile, job, priority_ids) if priority_ids else shared_plan or sel.plan(profile, job)
+        first = sel.working_profile(profile, plan, added_ids)
+        missing = _lines_missing(_draft(first, job, plan, [(i, e.highlights, 0) for i, e in enumerate(first.experience)], {}))
+        plan, short = sel.fill_out(profile, job, plan, missing)
         records = {r.id: r for r in profile.experience_bank}
         for ids in plan.selected.values():
             for rid in ids:
@@ -1757,9 +1836,8 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
         selection = [(i, list(e.highlights), 0) for i, e in enumerate(profile.experience)]
     else:
         selection = select_bullets(profile, job)
+        selection = _more_highlights(profile, selection, _lines_missing(_draft(profile, job, None, selection, {})))
 
-    from app.llm import writes_whole_resume
-    cloud = writes_whole_resume(llm)                                # Claude or OpenAI with the account's key
     exact_lines = EXACT_LINES if EXACT_LINES is not None else not cloud
     lap("job analysis + evidence selection")
     # --- reword selected bullets (one AI call), then verify each one ---
@@ -1796,7 +1874,7 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
         priorities = [e for e in evidence_priorities(profile, job, plan) if e["records"]][:5]
         try:
             writer = resume_writer.write(llm, profile, job, plan, selection, source_of, wont_print, priorities,
-                                         keep_exact)
+                                         keep_exact, use_every_record=short > 0)
         except LLMOutputError as exc:
             warnings.append(f"The AI's resume text could not be used ({exc}); your own lines are used as written.")
             exact_lines = True
@@ -1984,6 +2062,8 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     protect = (job.required_skills + job.preferred_skills + [k["keyword"] for k in keywords_added]
                + (sel.named_skills(profile, plan) if plan is not None else []))
     place_added_bullets_later(resume, added_ids)
+    if not strict:
+        use_the_room(resume, profile)
     page_fit = {} if strict else layout.fit_measured(resume, lambda r: render_resume(r, job.title, job.company),
                                    plan.scores if plan is not None else None,
                                    ai_or_fde=bool(plan and {"FDE", "AI Test/Evaluation", "AI/ML Engineer"} & set(plan.role_types[:2])),
@@ -2015,6 +2095,8 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     final_review = final_check.check_resume(resume, profile, job, plan.priorities if plan is not None else None,
                                             render=lambda r: render_resume(r, job.title, job.company),
                                             recent_ai_ids=plan.recent_ai_ids if plan else (), added_ids=added_ids)
+    if not strict:
+        use_the_room(resume, profile)           # the check may have taken out summary lines that repeated a bullet
     if strict:
         page_fit = enforce_strict_layout(resume, saved_profile, job, plan.scores if plan else None, protect, added_ids)
         source = resume.summary_source
@@ -2030,20 +2112,17 @@ def tailor(llm: LLMClient, profile: Profile, job: JobOut, plan=None,
     # Score the exact content of the final version.
     ats_after = resume_match.ats_report(resume_match.analyze(resume, saved_profile, saved_job))
     warnings += page_fit.pop("warnings", [])
-    if not strict and page_fit.get("measured") and page_fit.get("printed_pages") is not None:
-        measurement = layout.browser_measure(render_resume(resume, job.title, job.company))
-        if measurement is not None:
-            _, printed_pages = measurement
-            page_fit["printed_pages"] = printed_pages
-            page_fit["fits"] = printed_pages == page_fit["max_pages"]
+    if not strict and page_fit.get("measured"):
+        page_fit.update(layout.fill_pages(resume, lambda r: render_resume(r, job.title, job.company)) or {})
     if not page_fit["fits"]:
         pages = page_fit.get("printed_pages")
         if pages is not None and pages < page_fit["max_pages"]:
-            warnings.append(f"Only {pages} page(s): there isn't enough verified content to fill "
-                            f"{page_fit['max_pages']} pages.")
+            warnings.append(SHORT_PROFILE.format(what=f"Only {pages} page"))
         else:
             warnings.append(f"Could not fit on {page_fit['max_pages']} pages "
                             f"(about {page_fit.get('printed_pages') or page_fit['estimated_pages']} pages).")
+    elif page_fit.get("blank_lines", 0) > 4:
+        warnings.append(SHORT_PROFILE.format(what="Page 2 is not full"))
     printed_skills = {s.lower(): group["name"] for group in resume.skill_groups for s in group["skills"]}
     skills_review = [{**entry, "line": printed_skills[entry["skill"].lower()]}
                      for entry in skills_review if entry["skill"].lower() in printed_skills]

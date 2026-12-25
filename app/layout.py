@@ -21,6 +21,10 @@ def _lines(text: str, width: float) -> int:
     return max(1, math.ceil(len(text) / width))
 
 
+def bullet_lines(text: str) -> float:
+    return _lines(text, CHARS_PER_BULLET_LINE) + 0.08
+
+
 def estimate_lines(resume) -> float:
     wide = resume_looks.line_width(getattr(resume, "look", None))
     chars, bullet_chars = CHARS_PER_LINE * wide, CHARS_PER_BULLET_LINE * wide
@@ -226,9 +230,10 @@ def fit_measured(resume, render_html, scores=None, ai_or_fde=False, max_pages: i
         report["measured"] = False
         return report
     real_lines, first_pages = first
-    if first_pages == max_pages:
+    if first_pages <= max_pages:              # nothing to take off (fill_pages closes a gap at the end)
         report = {"estimated_pages": float(max_pages), "max_pages": max_pages, "removed_bullets": [],
-                  "skills_left_out": [], "measured": True, "printed_pages": first_pages, "fits": True,
+                  "skills_left_out": [], "measured": True, "printed_pages": first_pages,
+                  "fits": first_pages == max_pages,
                   "measurements": 1}
         return report
     factor = real_lines / max(1.0, estimate_lines(resume))   # how this content prints vs the estimate
@@ -321,6 +326,109 @@ def _pdf_pages(data: bytes) -> int:
     return len(PdfReader(BytesIO(data)).pages)
 
 
+# How far a résumé may be opened up to fill its last page: (text size, side margin in inches, most line spacing).
+# The first step only adds air; the later ones end at a plain 12pt document with one-inch margins. A spacing above 1 (for a
+# short career) only adds room between points and sections. It starts below 0, at the line height
+# of the compact layout.
+COMPACT_GAP = -0.33
+SPACING_STEPS = [(1.0, 0.6, 0.5), (1.03, 0.7, 0.6), (1.07, 0.8, 0.7), (1.1, 0.9, 0.85), (1.143, 1.0, 1.0),
+                 (1.143, 1.0, 5.0)]
+FULL_WITHIN = 1.5                      # lines that may stay empty at the bottom of the last page
+LINE_PT = 13.125
+
+
+def end_margin(resume) -> float:
+    """Top and bottom page margin, in inches."""
+    step = resume.print_spacing["step"] if resume.print_spacing else 0
+    return min(0.9, 0.5 + 0.1 * step) if step else 0.42 if resume.print_layout == "compact" else 0.5
+
+
+def blank_lines(pdf: bytes, bottom_margin: float = 0.5) -> float:
+    """Empty text lines between the last printed line and the bottom margin of the last page."""
+    from pypdf import PdfReader
+
+    last = PdfReader(BytesIO(pdf)).pages[-1]
+    ys: list[float] = []
+
+    def visit(text, cm, tm, _font, _size):
+        if text.strip():
+            ys.append(tm[4] * cm[1] + tm[5] * cm[3] + cm[5])
+    last.extract_text(visitor_text=visit)
+    return max(0.0, (min(ys) - 3 - bottom_margin * 72) / LINE_PT) if ys else 0.0
+
+
+def fill_pages(resume, render_html, max_pages: int = MAX_PAGES) -> dict | None:
+    """Make the résumé end at the bottom of its last page, by spacing only: not a word is added or removed.
+
+    Too little text for the pages gets more line spacing, then slightly larger text and wider margins; a line or two
+    too much gets the compact layout. Every try is printed and measured. Returns {printed_pages, blank_lines}, or None
+    when there is no browser to measure with."""
+    if os.environ.get("JOB_AGENT_PAGE_MEASURE", "auto") == "off":
+        return None
+
+    def print_at(spacing: dict | None) -> tuple[int, float]:
+        resume.print_spacing = spacing
+        data = render_pdf(render_html(resume))
+        return _pdf_pages(data), blank_lines(data, end_margin(resume))
+
+    try:
+        pages, blank = print_at(None)
+        if pages > max_pages and resume.print_layout != "compact":
+            before = resume.print_layout
+            resume.print_layout = "compact"
+            pages, blank = print_at(None)
+            if pages > max_pages:
+                resume.print_layout = before
+        best = (pages, -blank, None)
+        if pages < max_pages or (pages == max_pages and blank > FULL_WITHIN):
+            overfull = 0
+            for step, (_, _, most) in enumerate(SPACING_STEPS):
+                pages, blank = print_at({"step": step, "gap": most})
+                if pages <= max_pages:
+                    best = max(best, (pages, -blank, {"step": step, "gap": most}), key=lambda b: b[:2])
+                    if pages == max_pages and blank <= FULL_WITHIN:
+                        break
+                    continue
+                low, high = COMPACT_GAP, most                 # full stretch is too long: the most that still fits
+                for _ in range(7):
+                    gap = round((low + high) / 2, 4)
+                    pages, blank = print_at({"step": step, "gap": gap})
+                    if pages > max_pages:
+                        high = gap
+                        continue
+                    low = gap
+                    best = max(best, (pages, -blank, {"step": step, "gap": gap}), key=lambda b: b[:2])
+                    if pages == max_pages and blank <= FULL_WITHIN / 2:
+                        break
+                # A paragraph that jumps to the next page can leave a few lines: another text size breaks elsewhere.
+                overfull += 1
+                if (best[0] == max_pages and -best[1] <= FULL_WITHIN) or overfull == 3:
+                    break
+        # what is still left goes between the points of the last page only, so page one keeps its breaks
+        base = best[2] or {"step": 0, "gap": COMPACT_GAP if resume.print_layout == "compact" else 0.0}
+        roles = len(resume.experience)
+        for start in dict.fromkeys((roles // 2, roles - 1, roles)):
+            if best[0] != max_pages or not FULL_WITHIN / 2 < -best[1] <= 8:
+                break
+            low, high = 0.0, 5.0
+            for _ in range(6):
+                extra = round((low + high) / 2, 3)
+                spacing = {**base, "tail_from": start, "tail": extra}
+                pages, blank = print_at(spacing)
+                if pages > max_pages:
+                    high = extra
+                    continue
+                low = extra
+                best = max(best, (pages, -blank, spacing), key=lambda b: b[:2])
+                if pages == max_pages and blank <= FULL_WITHIN / 2:
+                    break
+        resume.print_spacing = best[2]
+        return {"printed_pages": best[0], "blank_lines": round(-best[1], 1), "fits": best[0] == max_pages}
+    except Exception:                    # no Chromium: the page is left as it was
+        resume.print_spacing = None
+        return None
+
+
 def _strict_error(issues: list[str]) -> ConflictError:
     return ConflictError("Résumé does not meet strict PDF requirements. " + " ".join(issues))
 
@@ -346,7 +454,6 @@ def fit_strict(resume, profile, render_html, scores=None, protect=None, allow_tr
     if issues := strict_content_issues(resume, profile):
         raise _strict_error(issues)
     floors = strict_role_minimums(profile)
-    breaks = sorted(range(len(resume.experience)), key=lambda i: abs(i - len(resume.experience) / 2))
     attempts = 0
     pages = 0
     # everything first; then a little less each time, so an overflow of two lines doesn't cost every spare bullet
@@ -360,20 +467,20 @@ def fit_strict(resume, profile, render_html, scores=None, protect=None, allow_tr
                          min_bullets=[floors.get((r.company, r.start_date), 0) for r in candidate.experience],
                          protect=protect, added_ids=added_ids)
         for style in ("standard", "compact"):
-            candidate.print_layout = style
-            for before in [None, *breaks]:
-                candidate.page_break_before_role = before
-                data, lines = render_pdf(render_html(candidate), inspect_summary=True)
-                attempts += 1
-                pages = _pdf_pages(data)
-                if lines < MIN_SUMMARY_LINES:
-                    raise _strict_error([f"Professional Summary prints on {lines} lines and needs at least {MIN_SUMMARY_LINES}."])
-                if pages == MAX_PAGES:
-                    if issues := strict_content_issues(candidate, profile):
-                        raise _strict_error(issues)
-                    resume.__dict__.update(candidate.__dict__)
-                    return {**report, "estimated_pages": MAX_PAGES, "max_pages": MAX_PAGES, "fits": True,
-                            "measured": True, "printed_pages": pages, "summary_lines": lines, "measurements": attempts}
-                if pages > MAX_PAGES and before is None:
-                    break
+            candidate.print_layout, candidate.print_spacing, candidate.page_break_before_role = style, None, None
+            data, lines = render_pdf(render_html(candidate), inspect_summary=True)
+            attempts += 1
+            pages = _pdf_pages(data)
+            if lines < MIN_SUMMARY_LINES:
+                raise _strict_error([f"Professional Summary prints on {lines} lines and needs at least {MIN_SUMMARY_LINES}."])
+            if pages > MAX_PAGES:
+                continue
+            filled = fill_pages(candidate, render_html) or {"printed_pages": pages}
+            pages = filled["printed_pages"]
+            if pages == MAX_PAGES:
+                if issues := strict_content_issues(candidate, profile):
+                    raise _strict_error(issues)
+                resume.__dict__.update(candidate.__dict__)
+                return {**report, "estimated_pages": MAX_PAGES, "max_pages": MAX_PAGES, "summary_lines": lines,
+                        "measured": True, "measurements": attempts, **filled, "fits": True}
     raise _strict_error([f"The résumé prints on {pages} pages and needs exactly {MAX_PAGES} with all section minimums."])

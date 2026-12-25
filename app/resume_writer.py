@@ -169,7 +169,8 @@ def _bullet_problems(text: str, support: list[str], profile: Profile, job: JobOu
 
 
 def write(llm: LLMClient, profile: Profile, job: JobOut, plan, selection, source_of: dict[str, str],
-          skip: set[str], priorities: list[dict], keep_exact: set[str] = frozenset()) -> dict:
+          skip: set[str], priorities: list[dict], keep_exact: set[str] = frozenset(),
+          use_every_record: bool = False) -> dict:
     """Returns {"roles": {role_index: [(text, [record ids], original, changed)]}, "skill_lines", "skills_dropped",
     "checks": [diagnostics]}."""
     recs = {r.id: r.text for r in profile.experience_bank}
@@ -189,6 +190,9 @@ def write(llm: LLMClient, profile: Profile, job: JobOut, plan, selection, source
         roles_in.append((role_index, sent))
         roles_all.append((role_index, items))
     user = build_prompt(profile, job, plan, roles_in, priorities)
+    if use_every_record:
+        user += ("\n\nLENGTH: this candidate has few records, so the pages have room. Write one full bullet of 20-28 words "
+                 "for EVERY record above; leave none out and combine none. Use the detail the record gives and add nothing.")
     answer = _ask(llm, SYSTEM, user, _Answer, "resume writing")
 
     checks: list[dict] = []

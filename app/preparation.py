@@ -230,7 +230,7 @@ class Preparer:
                 with metrics.stage("shared: job analysis + evidence selection"):
                     app = repository.get_application(conn, application_id)
                     job = _usable_skills(repository.get_job(conn, app.job_id))
-                    profile = repository.get_profile(conn)
+                    profile = bank.complete(repository.get_profile(conn))
                     plan = sel.plan(profile, job) if bank.verified(profile) else None
                 llm = _OneAtATime(self.llm, self.parallel)
                 ctx = contextvars.copy_context()

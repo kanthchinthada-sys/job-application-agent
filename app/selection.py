@@ -822,15 +822,80 @@ def named_skills(profile: Profile, p: Plan) -> list[str]:
     return out
 
 
+def record_roles(profile: Profile) -> dict[str, int]:
+    """Which role each employment record belongs to. Two roles at one employer: a record goes to the role it is saved
+    under, else to the more recent one."""
+    from app.bank import saved_points
+
+    points = [set(saved_points(e.highlights)) for e in profile.experience]
+    out: dict[str, int] = {}
+    for r in profile.experience_bank:
+        roles = [i for i, e in enumerate(profile.experience) if r.owner_kind == "experience" and e.company == r.owner]
+        if roles:
+            out[r.id] = next((i for i in roles if r.text in points[i]), roles[0])
+    return out
+
+
+# how a page of extra points is shared out: the more recent the role, the more it gets
+_SHARE = [10, 7, 6, 5, 4]
+
+
+def fill_out(profile: Profile, job: JobOut, p: Plan, lines_missing: float) -> tuple[Plan, float]:
+    """Add more of your own points when the chosen ones would leave the pages part empty: the most relevant ones not
+    chosen yet, spread over the roles. Returns the plan and the lines still missing (0 when there was enough)."""
+    from app import layout
+    from app.resume_duplicates import repeats_point, repeats_recognition, same_accomplishment
+    from app.tailoring import _relevance, _words
+
+    role_of = record_roles(profile)
+    records = {r.id: r for r in verified(profile)}
+    selected = {owner: list(ids) for owner, ids in p.selected.items()}
+    chosen = [records[i] for ids in selected.values() for i in ids if i in records]
+    count = dict.fromkeys(range(len(profile.experience)), 0)
+    for r in chosen:
+        if r.id in role_of:
+            count[role_of[r.id]] += 1
+    skill_words, posting_words = _words(" ".join(job.required_skills + job.preferred_skills)), _words(job.description)
+    pools: dict[int, list[BankRecord]] = {i: [] for i in count}
+    for r in records.values():
+        if r.id in role_of and r not in chosen and not repeats_recognition(r.text, profile.experience):
+            pools[role_of[r.id]].append(r)
+    for pool in pools.values():
+        pool.sort(key=lambda r: -_relevance(r.text, skill_words, posting_words))
+    minimums = profile.resume_settings.min_bullets or [0]
+    floor = lambda i: minimums[min(i, len(minimums) - 1)]
+    scores = dict(p.scores)
+    last = min(scores.values(), default=0.0)
+    while True:
+        short = [i for i in pools if pools[i] and count[i] < floor(i)]        # first every role's own minimum
+        if lines_missing <= 0 and not short:
+            break
+        open_ = short or [i for i in pools if pools[i]]
+        if not open_:
+            break
+        i = min(open_, key=lambda i: ((count[i] + 1) / _SHARE[min(i, len(_SHARE) - 1)], i))
+        r = pools[i].pop(0)
+        if any((repeats_point if c.owner == r.owner else same_accomplishment)(c.text, r.text) for c in chosen):
+            continue
+        chosen.append(r)
+        count[i] += 1
+        selected.setdefault(r.owner, []).append(r.id)
+        last -= 0.01
+        scores[r.id] = last                                # the first to go again if the page turns out full
+        lines_missing -= layout.bullet_lines(r.text)
+    return p.model_copy(update={"selected": selected, "scores": scores}), max(0.0, lines_missing)
+
+
 def working_profile(profile: Profile, p: Plan, added_ids: set[str] | None = None) -> Profile:
     """The selected bank records, in résumé order, with original profile evidence when needed."""
     from app.bank import is_placeholder
     from app.resume_duplicates import same_accomplishment
 
     by_id = {r.id: r for r in profile.experience_bank}
+    role_of = record_roles(profile)
 
-    def highlights(owner, saved):
-        ids = p.selected.get(owner, [])
+    def highlights(owner, saved, role=None):
+        ids = [i for i in p.selected.get(owner, []) if role is None or role_of.get(i, role) == role]
         selected = [by_id[i].text for i in ids]
         if added_ids and ids and all(i in added_ids for i in ids):
             existing = next((text for text in saved if not is_placeholder(text)
@@ -839,8 +904,8 @@ def working_profile(profile: Profile, p: Plan, added_ids: set[str] | None = None
                 return [existing, *selected]
         return selected
 
-    exps = [e.model_copy(update={"highlights": highlights(e.company, e.highlights) or e.highlights})
-            for e in profile.experience]
+    exps = [e.model_copy(update={"highlights": highlights(e.company, e.highlights, i) or e.highlights})
+            for i, e in enumerate(profile.experience)]
     projects = [pr.model_copy(update={"highlights": highlights(pr.name, pr.highlights or [pr.description])})
                 for pr in profile.projects]
     return profile.model_copy(update={"experience": exps, "projects": projects})

@@ -256,7 +256,12 @@ Chrome's print output (`tests/e2e/test_resume_pages.py` prints and counts pages)
 3. shortens long skill headings, keeping named tools longest;
 4. keeps the FULLEST version that prints on exactly two pages (measured in Chromium), and keeps headings with
    their text across the page break;
-5. fixes lines that would print with big gaps between words (`app/linefit.py`): skill lines are reordered or get
+5. fills a résumé that would come out short: every point saved under your jobs counts, not only the Experience Bank, and
+   the most relevant ones left are added role by role, and a short page also lists your other skills and more of your
+   own summary. Then line spacing, text size (up to 12pt) and margins (up to one
+   inch) open up just enough that the text ends at the bottom of page two (`fill_pages`). Nothing is invented: a career
+   with too few points gets a message to add more;
+6. fixes lines that would print with big gaps between words (`app/linefit.py`): skill lines are reordered or get
    one more tool you have used, and bullets are re-lengthened by the AI using only your own records, checked so no
    tool, number or claim is added. Every change is listed for you to review.
 When Playwright's Chromium is installed (it is, for the browser tests), the result is printed to PDF and the page

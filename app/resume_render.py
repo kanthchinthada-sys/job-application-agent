@@ -13,7 +13,7 @@ import re
 from datetime import datetime
 from html import escape
 
-from app import resume_looks
+from app import layout, resume_looks
 from app.tailoring import TailoredResume
 
 
@@ -49,6 +49,7 @@ _BROWSER_TOOLBAR_CSS = """
 
 def render(resume: TailoredResume, job_title: str, company: str, download_url: str | None = None) -> str:
     c = resume.contact
+    spacing = resume.print_spacing
     contact = " | ".join(f"<span>{escape(x)}</span>" for x in [c.get("email"), c.get("phone"), *[_short_link(u) for u in c.get("links", [])]] if x)
 
     if resume.skill_groups:
@@ -57,11 +58,15 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
     else:
         skills = f"<p class='skill'>{escape(', '.join(resume.skills))}</p>"
 
+    def tail(i: int) -> str:
+        """Marks what gets the extra room on the last page: roles from `tail_from` on, and all that follows them."""
+        return " tail" if spacing and i >= spacing.get("tail_from", len(resume.experience) + 1) else ""
+
     def role_html(i, r) -> str:
         where = escape(r.company) + (f" | {escape(r.location)}" if r.location else "")
         recognition = f"<p class='recog'><b>Recognition:</b> {escape(r.recognition)}</p>" if r.recognition else ""
         page_break = " start-page" if i > 0 and i == resume.page_break_before_role else ""
-        return f"""<div class="role{page_break}">
+        return f"""<div class="role{page_break}{tail(i)}">
           <div class="line"><b>{where}</b><b class="when">{_month(r.start_date)} - {_month(r.end_date)}</b></div>
           <div class="title"><b>{escape(r.title)}</b></div>
           <ul>{"".join(f"<li>{escape(b.text)}</li>" for b in r.bullets)}</ul>{recognition}
@@ -75,7 +80,7 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
         if tech and not resume.print_layout:
             points += f"<li>{tech}</li>"
             tech = ""
-        return f"""<div class="role">
+        return f"""<div class="role{tail(len(resume.experience))}">
           <div class="line"><span><b>{escape(p['name'])}</b>{' | ' + escape(_short_link(p['link'])) if p.get('link') else ''}</span></div>
           <ul>{points}</ul>{f"<p class='project-tech'>{tech}</p>" if tech else ''}
         </div>"""
@@ -94,14 +99,19 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
                ' (tweaks here are not saved).')
     experience_heading = "<h2 class='start-page'>" if resume.page_break_before_role == 0 else "<h2>"
     compact = resume.print_layout == "compact"
+    after = f"<h2 class='{tail(len(resume.experience)).strip()}'>" if tail(len(resume.experience)) else "<h2>"
+    side = layout.SPACING_STEPS[spacing["step"]][1] if spacing else 0.6
+    top = f"{layout.end_margin(resume):.2f}in"
+    width = f"{8.5 - 2 * side:.1f}in"
+    classes = " ".join(name for name, on in (("compact", compact), ("spaced", spacing)) if on)
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{escape(resume.name)} - Resume - {escape(company)}</title>
 <style>
-{_page_css("0.42in" if compact else "0.5in", "0.6in")}
-  body {{ font: 10.5pt/1.25 "Times New Roman", Times, serif; color:#000; max-width: 7.3in; margin: 24px auto; }}
+{_page_css(top, f"{side}in")}
+  body {{ font: 10.5pt/1.25 "Times New Roman", Times, serif; color:#000; max-width: {width}; margin: 24px auto; }}
   h1 {{ font-size: 25pt; margin: 0 0 2px; font-weight: bold; }}
   .contact {{ font-size: 10pt; margin-bottom: 6px; }}
   hr.rule {{ border: 0; border-top: 2.5px solid #000; margin: 4px 0 12px; }}
@@ -122,6 +132,7 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
   .compact li {{ margin-bottom: 0; }}
   .compact .role {{ margin-bottom: 5px; }}
   {resume_looks.css(resume.look)}
+  {_spacing_css(spacing, resume.look)}
   h2, .line, .role > div:not(.line) {{ break-after: avoid; page-break-after: avoid; }}  /* headings stay with their text */
   li, p.skill {{ break-inside: avoid; page-break-inside: avoid; }}
   {_BROWSER_TOOLBAR_CSS}
@@ -132,21 +143,21 @@ def render(resume: TailoredResume, job_title: str, company: str, download_url: s
   addEventListener('DOMContentLoaded', () =>
     document.querySelectorAll('[contenteditable]').forEach(e => e.setAttribute('contenteditable', 'false')));
 }}</script></head>
-<body{' class="compact"' if compact else ''}>
+<body{f' class="{classes}"' if classes else ''}>
 <div class="toolbar"><a href="/ui/" onclick="if (history.length > 1) {{ history.back(); return false; }}">← Back to the app</a>
   <span>Tailored for <b>{escape(job_title)}</b> at <b>{escape(company)}</b>.</span>
   <span>{actions}</span></div>
-{_sheet(f'''<div class="smart-justify" data-print-width="7.3in" contenteditable="{'false' if download_url else 'true'}" spellcheck="true">
+{_sheet(f'''<div class="smart-justify" data-print-width="{width}" contenteditable="{'false' if download_url else 'true'}" spellcheck="true">
 <div class="head"><h1>{escape(resume.name)}</h1>
 {f'<div class="contact">{contact}</div>' if contact else ""}</div>
 <hr class="rule">
 <h2>Professional Summary</h2><p class="resume-summary">{escape(resume.summary)}</p>
 <h2>Core Skills</h2><div class="skills">{skills}</div>
 {experience_heading}Professional Experience</h2>{roles}
-{f'<h2>Projects</h2>{projects}' if projects else ''}
-{f'<h2>Education</h2>{education}' if education else ''}
-{f'<h2>Certifications and Professional Development</h2>{certs}' if certs else ''}
-{f'<h2>Achievements</h2>{achievements}' if achievements else ''}
+{f'{after}Projects</h2>{projects}' if projects else ''}
+{f'{after}Education</h2>{education}' if education else ''}
+{f'{after}Certifications and Professional Development</h2>{certs}' if certs else ''}
+{f'{after}Achievements</h2>{achievements}' if achievements else ''}
 </div>''')}
 </body></html>"""
 
@@ -225,6 +236,27 @@ def _page_css(top_bottom: str, sides: str) -> str:
     body {{ margin: 0 !important; padding: 0 {sides}; }}   /* keeps its max-width: text width = page - margins */
     .space {{ display: block; height: {top_bottom}; }}
   }}"""
+
+
+def _spacing_css(spacing: dict | None, look: str | None) -> str:
+    """Opens the page up so the text ends at the bottom of page two (app/layout.py, fill_pages). `gap` 0 is about
+    the usual spacing."""
+    if not spacing:
+        return ""
+    scale, gap = layout.SPACING_STEPS[spacing["step"]][0], spacing["gap"]
+    size = resume_looks.font_size(look) * scale
+    extra = spacing.get("tail", 0)
+    return f"""body.spaced {{ font-size: {size:.2f}pt; line-height: {layout.LINE_PT * scale * (1 + 0.22 * min(gap, 1)):.3f}pt; }}
+  .spaced .resume-summary {{ line-height: inherit; }}
+  .spaced .contact {{ font-size: {10 * scale:.2f}pt; }}
+  .spaced h2 {{ margin-top: {8 + 10 * min(gap, 3):.2f}pt; margin-bottom: {3.5 + 4 * min(gap, 3):.2f}pt; }}
+  .spaced li {{ margin-bottom: {max(0, 0.75 + 4 * gap):.2f}pt; }}
+  .spaced p.skill {{ margin-bottom: {2 + 3 * gap:.2f}pt; }}
+  .spaced .role {{ margin-bottom: {5 + 7 * gap:.2f}pt; }}
+  .spaced .tail li {{ margin-bottom: {max(0, 0.75 + 4 * gap) + extra:.2f}pt; }}
+  .spaced .role.tail {{ margin-bottom: {5 + 7 * gap + 2 * extra:.2f}pt; }}
+  .spaced h2.tail {{ margin-top: {8 + 10 * min(gap, 3) + 3 * extra:.2f}pt; }}
+  .spaced .smart-justify > :last-child, .spaced .role:last-child li:last-child {{ margin-bottom: 0; }}"""
 
 
 def _sheet(content: str) -> str:

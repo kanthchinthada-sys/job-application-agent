@@ -82,7 +82,9 @@ def test_default_resume_writes_a_short_summary_from_the_selected_records(monkeyp
     assert any(c["unsupported"] for c in doc["review"]["summary_checks"])
     assert all(not b["changed"] for role in resume["experience"] for b in role["bullets"])
     assert {"Java", "REST Assured", "Kubernetes"} <= set(resume["skills"])
-    assert "Ollama" not in resume["skills"] and "FastAPI" not in resume["skills"]
+    # skills this job doesn't ask for never join its lines; a short résumé lists them apart, at the end
+    tailored = {s for g in resume["skill_groups"] if g["name"] != "Additional skills" for s in g["skills"]}
+    assert not tailored & {"Ollama", "FastAPI"}
     assert all(g["name"] != "Skills" for g in resume["skill_groups"])
 
 

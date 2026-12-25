@@ -195,7 +195,8 @@ def test_unsupported_and_repeated_summary_sentences_leave_the_distinct_summary(c
     doc = make_resume(client, app_id).json()
     resume = json.loads(doc["content"])
     assert resume["summary_source"] == "composed"
-    assert resume["summary"] == own
+    # the short résumé has room for the profile's own summary after it, never for the repeated or unsupported lines
+    assert resume["summary"].startswith(own) and good not in resume["summary"] and "47%" not in resume["summary"]
     assert any(bullet["text"] == good for role in resume["experience"] for bullet in role["bullets"])
     assert any("left out" in n for n in doc["review"]["notes"])
 

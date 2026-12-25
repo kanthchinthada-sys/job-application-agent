@@ -288,12 +288,62 @@ def added_record_ids(profile: Profile) -> set[str]:
     return {record.id for record in profile.experience_bank if was_added_for_resume(record)}
 
 
+_POINT_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z])(?!(?:This|That|These|Those|It|Its|They|Which|Also|As a result)\b)")
+
+
+def saved_points(texts: list[str]) -> list[str]:
+    """The points in a saved role or project. A long entry that tells several things is several points; a sentence that
+    leans on the one before it ("This cut ...") stays with it."""
+    points = []
+    for text in texts:
+        parts = _POINT_BREAK.split(" ".join(text.split()))
+        points += parts if all(len(part.split()) >= 6 for part in parts) else [" ".join(text.split())]
+    return points
+
+
+def complete(profile: Profile, without_bank: bool = False) -> Profile:
+    """The profile with the points saved under each job and project counted as verified records too.
+
+    Someone who imported a résumé has their points there and maybe a few confirmed records in the bank. Those few must
+    not hide everything else. An employer with a full set of verified records keeps to them, and a point that repeats a
+    record (or one you marked unconfirmed or not true) is not added. Nothing here is saved. Without any verified record
+    the profile is returned unchanged, unless `without_bank`."""
+    from app.resume_duplicates import repeats_point
+
+    records = verified(profile)
+    if not records and not without_bank:
+        return profile
+    limits = profile.resume_settings.max_bullets or [10]
+    enough: dict[str, int] = {}
+    for i, e in enumerate(profile.experience):
+        enough[e.company] = enough.get(e.company, 0) + limits[min(i, len(limits) - 1)]
+    enough.update({p.name: 5 for p in profile.projects if p.name not in enough})
+    sources = [(e.company, "experience", e.highlights) for e in profile.experience]
+    sources += [(p.name, "project", p.highlights) for p in profile.projects]
+    used = {r.id for r in profile.experience_bank}
+    prefix = next(p for p in ("CV", "CVA", "CVB", "CVC") if not any(rid.startswith(p) for rid in used))
+    added: list[BankRecord] = []
+    number = 0
+    for owner, kind, texts in sources:
+        full = sum(r.owner == owner and not was_added_for_resume(r) for r in records) >= enough[owner]
+        for text in saved_points(texts):
+            number += 1
+            if full or number > 999 or is_placeholder(text) or any(
+                    r.owner == owner and repeats_point(r.text, text) for r in (*profile.experience_bank, *added)):
+                continue
+            added.append(BankRecord(id=f"{prefix}{number:02d}", text=text, owner=owner, owner_kind=kind,
+                                    status="verified", status_note="Saved in your profile"))
+    room = max(0, 500 - len(profile.experience_bank))
+    return profile.model_copy(update={"experience_bank": [*profile.experience_bank, *added[:room]]}) if added else profile
+
+
 def bank_profile(profile: Profile) -> Profile:
     """The profile with every VERIFIED bank record as a bullet of its employer or project (bank order).
 
     Used by the skill match, cover letters and the AI second look, so they see all your verified experience,
     not only the short highlights. Without verified records the profile is returned unchanged.
     """
+    profile = complete(profile)
     records = verified(profile)
     if not records:
         return profile

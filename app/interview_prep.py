@@ -1,6 +1,6 @@
 """Interview prep from the saved posting, submitted document versions and verified records."""
 
-from app import repository, selection, tailoring
+from app import bank, repository, selection, tailoring
 
 
 def build(conn, application_id: int) -> dict:
@@ -28,6 +28,7 @@ def build(conn, application_id: int) -> dict:
         for check in draft.review.get("claim_checks", []):
             if isinstance(check, dict):
                 letter_ids.update(r["id"] for r in check.get("records", []) if isinstance(r, dict) and "id" in r)
+    profile = bank.complete(profile)
     plan = selection.plan(profile, job)
     records = {r.id: r for r in profile.experience_bank if r.status == "verified"}
     questions, gaps, used = [], [], set()

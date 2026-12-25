@@ -55,6 +55,7 @@ def _make_draft(conn, llm, application_id: int, kind: str, question: str = "", p
         if kind == freelance.KIND:
             profile = freelance.profile_without_contact(profile)
             plan = None                       # made from the full profile
+        profile = bank.complete(profile)
         from app import gap_review
 
         approved = gap_review.approved_record_ids(conn, job.id)
@@ -160,12 +161,22 @@ def save_edit(document_id: Id, body: DocumentEdit, conn: Conn):
             page_fit = layout.fit_strict(resume, profile, lambda r: resume_render.render(r, app.job_title, app.company),
                                          allow_trim=False)
             content = resume.model_dump_json()
+        else:
+            app = repository.get_application(conn, doc.application_id)
+            page_fit = _refill(resume, app.job_title, app.company)
+            content = resume.model_dump_json() if page_fit else content
     review = {"method": "user_edit", "edited_from_version": doc.version, "facts_used": [], "warnings": [],
               "questions_for_you": []}
     if page_fit:
         review["layout"] = page_fit
     return repository.add_document(conn, doc.application_id, doc.kind, doc.question, content,
                                    "user_edit", None, review)
+
+
+def _refill(resume, job_title: str, company: str) -> dict | None:
+    """After an edit: space the page again so it still ends at the bottom of page two. None without a browser."""
+    filled = layout.fill_pages(resume, lambda r: resume_render.render(r, job_title, company))
+    return filled and {"measured": True, "estimated_pages": filled["printed_pages"], "max_pages": layout.MAX_PAGES, **filled}
 
 
 _KIND_NAME = {"resume": "Resume", "freelance_resume": "Freelance resume", "cover_letter": "Cover letter", "screening_answer": "Screening answer",
@@ -306,7 +317,7 @@ def _resume_context(conn: sqlite3.Connection, document_id: int):
     profile = repository.get_profile(conn)
     if doc.kind == freelance.KIND:
         profile = freelance.profile_without_contact(profile)
-    return doc, resume, profile, job
+    return doc, resume, bank.complete(profile), job
 
 
 @router.get("/documents/{document_id}/technical-coverage", response_model=resume_match.Coverage)
@@ -336,7 +347,7 @@ def verified_evidence(document_id: Id, body: EvidenceEdit, conn: Conn):
         raise ConflictError("This edit would remove existing technical evidence. Choose another bank record.")
     strict = profile.resume_settings.strict_layout
     page_fit = layout.fit_strict(resume, profile, lambda r: resume_render.render(r, job.title, job.company),
-                                 allow_trim=False) if strict else None
+                                 allow_trim=False) if strict else _refill(resume, job.title, job.company)
     content = resume.model_dump_json()
     approval = hashlib.sha256(json.dumps([doc.id, body.keyword, edit.record.id, content, before.model_dump(),
                                            after.model_dump()], sort_keys=True).encode()).hexdigest()
@@ -507,10 +518,9 @@ def edit_section(document_id: Id, body: SectionEdit, conn: Conn):
             before = resume_match.analyze(previous_resume, profile, job)
             review["ats"] = {"score_before": before.score or 0.0,
                              **coverage.model_dump()}
-            page = layout.browser_measure(resume_render.render(resume, job.title, job.company))
-            if page is not None:
-                review["layout"] = {"measured": True, "printed_pages": page[1],
-                                    "max_pages": 2, "fits": page[1] == 2}
+            if page_fit := _refill(resume, job.title, job.company):
+                review["layout"] = page_fit
+                content = resume.model_dump_json()
         result = repository.add_document(conn, doc.application_id, doc.kind, doc.question, content,
                                          "user_edit", None, review)
     return {"previous": previous, "candidate": text, "warnings": warnings, "evidence": evidence, "document": result}
